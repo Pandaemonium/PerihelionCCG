@@ -446,7 +446,7 @@ function cycle(g) { const pid = g.active; E.endTurn(g, pid); E.endTurn(g, 1 - pi
   g.players[0].deck = ['data_spike', 'deep_query', 'survey_drone'];
   play(g, 0, 'datalinks_search');
   ok(hand(g, 0).join() === 'deep_query', 'Datalinks Search: draws an Order costing 3 or more', hand(g, 0));
-  // a full hand burns the card instead of holding ten
+  // a full hand: the card is drawn and the AI seat discards down to the limit at once
   const g2 = game('synod', 'ironwake');
   g2.players[0].deck = ['deep_query'];
   for (let i = 0; i < E.maxHand(g2, 0); i++) give(g2, 0, 'cell');
@@ -737,12 +737,12 @@ Object.values(CARDS).forEach((c) => {
   ok(!E.find(g, big.uid) && hand(g, 1).join() === 'dreadnought' && g.players[1].hand[0].cost === CARDS.dreadnought.cost, 'Undertow: the enemy unit goes back to its owner’s hand as a fresh card', hand(g, 1));
   play(g, 0, 'undertow', { target: uref(tok) });
   ok(!E.find(g, tok.uid) && hand(g, 1).join() === 'dreadnought' && g.players[1].grave.length === 0, 'Undertow: a token is removed from play', hand(g, 1));
-  // a full hand: the unit is lost
+  // a full hand: the unit still goes back, and its owner discards down to the limit (here the AI gives up a Cell)
   const g2 = game('tide', 'ironwake');
   const u2 = unit(g2, 1, 'dreadnought', 2);
   for (let i = 0; i < E.maxHand(g2, 1); i++) give(g2, 1, 'cell');
   play(g2, 0, 'undertow', { target: uref(u2) });
-  ok(!E.find(g2, u2.uid) && g2.players[1].hand.length === E.maxHand(g2, 1), 'Undertow: with a full hand the unit is simply lost');
+  ok(!E.find(g2, u2.uid) && g2.players[1].hand.length === E.maxHand(g2, 1) && hand(g2, 1).includes('dreadnought'), 'Undertow: with a full hand the unit goes back and its owner discards another card', hand(g2, 1));
 }
 {
   const g = game();
@@ -1049,6 +1049,111 @@ Object.values(CARDS).forEach((c) => {
   g.lanes[E.CENTER].terrain = 'borehole';
   play(g, 0, 'grav_pull_winch', { target: uref(mid) });
   ok(mid.lane === E.CENTER && mid.hp === CARDS.worldroot_titan.hp - 2, 'Grav-Pull Winch: no pull, so no extra damage, on a unit already in the centre', [mid.lane, mid.hp]);
+}
+
+{
+  // The hand limit. A card always reaches the hand; a person then chooses what to discard, and can do nothing else first.
+  const total = (g, pid) => { const p = g.players[pid]; return p.deck.length + p.hand.length + p.board.length + p.grave.length; };
+  const g = game('synod', 'ironwake');
+  g.humanPid = 0;
+  g.silent = false;
+  const p = g.players[0], cap = E.maxHand(g, 0);
+  const u = unit(g, 0, 'perimeter_sentry', 2);
+  unit(g, 1, 'perimeter_sentry', 2);
+  p.deck = ['bunker', 'survey_drone', 'data_spike'];
+  for (let i = 0; i < cap - 1; i++) give(g, 0, 'survey_drone');
+  ok(E.discardDue(g, 0) === 0 && E.canPlay(g, 0, p.hand[0]) && E.canAttack(g, u), 'hand limit: nothing is owed below the limit');
+  const before = total(g, 0);
+  g.events = [];
+  E.draw(g, 0, 3);
+  ok(p.hand.length === cap + 2 && E.discardDue(g, 0) === 2 && p.deck.length === 0 && hand(g, 0).slice(-3).join() === 'data_spike,survey_drone,bunker',
+    'hand limit: for a person every card drawn reaches the hand, and the discards are owed', [p.hand.length, E.discardDue(g, 0), hand(g, 0)]);
+  ok(!g.events.some((e) => e.t === 'discard') && total(g, 0) === before, 'hand limit: nothing is discarded until the person chooses');
+  ok(!E.canPlay(g, 0, p.hand[0]) && !E.canAttack(g, u) && !E.canMove(g, u) && !E.canUsePower(g, 0) && !E.endTurn(g, 0) && g.active === 0,
+    'hand limit: no play, attack, move, power or end of turn while a discard is owed');
+  const first = p.hand[0].uid, spike = p.hand[cap - 1].uid;
+  ok(!E.resolveDiscard(g, 0, [first]) && !E.resolveDiscard(g, 0, [first, first]) && !E.resolveDiscard(g, 0, [first, 999999]) &&
+    !E.resolveDiscard(g, 0, [first, spike, p.hand[1].uid]) && !E.resolveDiscard(g, 1, [first, spike]) && p.hand.length === cap + 2,
+    'hand limit: a choice of the wrong size, a repeated card, a card not in the hand or the wrong player is refused');
+  ok(E.resolveDiscard(g, 0, [first, spike]) && p.hand.length === cap && E.discardDue(g, 0) === 0 && !p.hand.some((h) => h.uid === first || h.uid === spike),
+    'hand limit: the chosen cards leave the hand', hand(g, 0));
+  ok(total(g, 0) === before - 2 && !p.deck.length && !p.grave.length && g.events.filter((e) => e.t === 'discard' && e.pid === 0).map((e) => e.id).join() === 'survey_drone,data_spike',
+    'hand limit: exactly the chosen cards are gone, and no other card is copied or lost', [total(g, 0), before]);
+  ok(E.canPlay(g, 0, p.hand[0]) && E.canAttack(g, u) && !E.resolveDiscard(g, 0, [p.hand[0].uid]) && E.endTurn(g, 0), 'hand limit: play goes on once the hand fits');
+
+  // a Forecast's owed draw can put the hand over the limit too: the Forecast is settled first, then the discard
+  const gf = game('synod', 'ironwake');
+  gf.humanPid = 0;
+  gf.silent = false;
+  gf.players[0].deck = ['bunker', 'survey_drone', 'data_spike'];
+  for (let i = 0; i < cap; i++) give(gf, 0, 'survey_drone');
+  E.forecast(gf, 0, 2);
+  E.draw(gf, 0, 1);
+  ok(!!gf.forecast && gf.forecast.owed === 1 && E.discardDue(gf, 0) === 0, 'hand limit: a draw owed to an open Forecast is not in the hand yet');
+  E.resolveForecast(gf, 0, 0);
+  ok(gf.players[0].hand.length === cap + 1 && E.discardDue(gf, 0) === 1 && !E.endTurn(gf, 0), 'hand limit: after the Forecast, its draw puts the hand over and a discard is owed', gf.players[0].hand.length);
+  ok(E.resolveDiscard(gf, 0, [gf.players[0].hand[cap].uid]) && total(gf, 0) === cap + 2 && E.endTurn(gf, 0), 'hand limit: discarding the card just drawn is allowed');
+
+  // on the enemy's turn the enemy is not held up: the person chooses when their own turn starts
+  const g2 = game('tide', 'ironwake');
+  g2.humanPid = 1;
+  g2.silent = false;
+  const p2 = g2.players[1], cap2 = E.maxHand(g2, 1);
+  const big = unit(g2, 1, 'dreadnought', 2);
+  p2.deck = ['bunker', 'scrapbot'];
+  for (let i = 0; i < cap2; i++) give(g2, 1, 'cell');
+  play(g2, 0, 'undertow', { target: uref(big) });
+  ok(p2.hand.length === cap2 + 1 && hand(g2, 1)[cap2] === 'dreadnought' && E.discardDue(g2, 1) === 1 && E.discardDue(g2, 0) === 0,
+    'hand limit: a unit returned to a person’s full hand waits there for their choice', hand(g2, 1));
+  ok(E.endTurn(g2, 0) && g2.active === 1, 'hand limit: the enemy is not held up by a discard the person owes');
+  ok(p2.hand.length === cap2 + 2 && E.discardDue(g2, 1) === 2 && !E.endTurn(g2, 1), 'hand limit: the person’s turn starts with the draw, then the choice', p2.hand.length);
+  ok(E.resolveDiscard(g2, 1, [p2.hand[0].uid, p2.hand[1].uid]) && hand(g2, 1).includes('dreadnought') && p2.hand.length === cap2 && E.endTurn(g2, 1), 'hand limit: two Cells go and the unit is kept');
+
+  // a clone never waits, even a clone of a game with a person in it
+  const g3 = game('synod', 'ironwake');
+  g3.humanPid = 0;
+  g3.silent = false;
+  g3.players[0].deck = ['bunker', 'survey_drone'];
+  for (let i = 0; i < cap; i++) give(g3, 0, 'survey_drone');
+  const c3 = E.clone(g3);
+  E.draw(c3, 0, 1);
+  ok(c3.players[0].hand.length === cap && E.discardDue(c3, 0) === 0 && E.canPlay(c3, 0, c3.players[0].hand[0]), 'hand limit: a clone discards at once', c3.players[0].hand.length);
+
+  // every other seat discards at once, with the AI's pick: Cells first, then what it cannot afford soon, keystones last
+  const g4 = game('synod', 'ironwake');
+  const p4 = g4.players[0];
+  p4.maxEnergy = 3;
+  p4.deck = ['bunker', 'data_spike'];
+  give(g4, 0, 'cell');
+  for (let i = 0; i < cap - 2; i++) give(g4, 0, 'survey_drone');
+  give(g4, 0, 'dreadnought');
+  g4.events = [];
+  E.draw(g4, 0, 2);
+  ok(p4.hand.length === cap + 1 - 1 && E.discardDue(g4, 0) === 0 && hand(g4, 0).includes('data_spike') && hand(g4, 0).includes('bunker'),
+    'hand limit: the AI seat is back at the limit at once, and keeps the cards it drew', hand(g4, 0));
+  ok(g4.events.filter((e) => e.t === 'discard').map((e) => e.id).join() === 'cell,dreadnought' && p4.deck.length === 0,
+    'hand limit: the AI gives up a Cell first, then the card it cannot afford for turns', g4.events.filter((e) => e.t === 'discard').map((e) => e.id));
+  const A = globalThis.TauCeti.AI;
+  const g5 = E.newGame('auric', 'ironwake', 1, 0, { biome: 'classic' });
+  const key = ((A.planOf(g5, 0) || {}).keystones || [])[0];
+  ok(!!key, 'setup: the first Vance preset has a keystone', key);
+  if (key) {
+    g5.players[0].hand = [];
+    for (let i = 0; i < cap; i++) give(g5, 0, 'survey_drone');
+    give(g5, 0, key);
+    ok(!A.pickDiscard(g5, 0, 1).includes(g5.players[0].hand[cap].uid), 'hand limit: the AI keeps a keystone over a plain card', key);
+  }
+
+  // Orbital Brokerage discounts the two cards it drew, wherever they sit after a discard
+  const g6 = game('auric', 'ironwake');
+  const p6 = g6.players[0];
+  p6.energy = 4; // not enough to Overcharge
+  p6.deck = ['bunker', 'dreadnought'];
+  for (let i = 0; i < cap - 1; i++) give(g6, 0, 'cell');
+  play(g6, 0, 'orbital_brokerage');
+  const got = (id) => p6.hand.find((h) => h.id === id);
+  ok(p6.hand.length === cap && got('bunker') && got('dreadnought') && got('bunker').cost === CARDS.bunker.cost - 1 && got('dreadnought').cost === CARDS.dreadnought.cost - 1,
+    'Orbital Brokerage: both cards drawn into a full hand cost 1 less', p6.hand.map((h) => h.id + ':' + h.cost));
 }
 
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);

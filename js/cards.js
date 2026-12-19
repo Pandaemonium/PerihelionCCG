@@ -1108,9 +1108,10 @@
     flavor: 'Trade routes open the moment the first beacon blinks.',
     play(g, ctx) {
       const p = g.players[ctx.pid];
-      const before = p.hand.length;
+      // by uid, not by position: a hand over its limit may have given up an older card to make room
+      const had = new Set(p.hand.map((h) => h.uid));
       E().draw(g, ctx.pid, 2);
-      for (let i = before; i < p.hand.length; i++) p.hand[i].cost = Math.max(0, p.hand[i].cost - 1);
+      p.hand.forEach((h) => { if (!had.has(h.uid)) h.cost = Math.max(0, h.cost - 1); });
       if (ctx.overcharged) { E().addToHand(g, ctx.pid, 'cell'); E().addToHand(g, ctx.pid, 'cell'); }
     },
   });

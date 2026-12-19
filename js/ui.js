@@ -25,13 +25,14 @@
   let myDecree = 'none';
   let myDiff = 'commander';
   let activeMode = { kind: 'skirmish' }; // { kind: 'skirmish' | 'campaign' | 'draft', mission?, draft? }
+  const Story = V.Story;
   let speed = 1;
 
   // Deckbuilder working state
   let builder = null;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms * speed));
-  const locked = () => busy || !g || g.over || !!g.mulligan || !!g.forecast || g.active !== HUMAN;
+  const locked = () => busy || !g || g.over || !!g.mulligan || !!g.forecast || g.active !== HUMAN || E.discardDue(g, HUMAN) > 0;
   const facName = (id) => (id === 'neutral' ? 'Colonist' : (FACTIONS[id].short || FACTIONS[id].name.replace(/^The /, '')));
   const laneName = (lane) => 'lane ' + (lane + 1);
 
@@ -209,6 +210,9 @@
       ticks += `<span class="r-tick ascent ${p.research >= E.ASCENT_RESEARCH ? 'on' : ''}" style="left:100%" title="Transcendence Victory (${E.ASCENT_RESEARCH})">★</span>`;
     }
 
+    const idx = ms.findIndex(m => m > p.research);
+    const next = idx >= 0 ? `${ms[idx]} → ${['Draw 1','Power costs 1','Draw 2 · team +1/+1'][idx]}` :
+      hasAscent ? '22 → Transcend' : 'All breakthroughs';
     const usable = pid === HUMAN && !locked() && E.canUsePower(g, pid);
     const pcls = ['power'];
     if (usable) pcls.push('usable');
@@ -238,6 +242,7 @@
             <div class="r-bar"><div class="r-fill" style="width:${Math.min(100, (100 * p.research) / top)}%"></div>${ticks}</div>
           </div>
           <div class="counts">Deck ${p.deck.length} · Hand ${p.hand.length}/${E.maxHand(g, pid)}</div>
+          <div class="next-research" data-insp="research" data-pid="${pid}">${next}</div>
         </div>
         <button class="${pcls.join(' ')}" data-power="${pid}" data-insp="power">
           <span class="p-cost">${E.powerCost(g, pid)}</span>
@@ -270,6 +275,10 @@
 
       const gapStyle = terr ? `style="--tc:${terr.color}"` : '';
       const gapCls = 'lane-gap' + (terr ? ' has-terrain' : '');
+      const q = g.scenario;
+      const marker = q && (lane === 1 || lane === 5) && ((q.id === 'c7' && g.turn < 9) || (q.id === 'c5' && g.turn < 7))
+        ? (q.id === 'c7' ? 'Bloom 5' : 'Hold 4') : q?.id === 'c2' && lane === 6 && g.turn < 3 ? 'Flight 2' : '';
+      if (marker) lcls.push('threat');
       const gapInner = (terr ? `<span class="terrain-pill">${terr.icon} ${terr.brief}</span>` : (!linfo.pod ? `<span>${lane + 1}</span>` : ''))
         + (linfo.pod ? '<span class="pod-badge">📦 POD</span>' : '');
       if (terr) lcls.push('has-terrain');
@@ -277,7 +286,7 @@
       html += `<div class="${lcls.join(' ')}" ${gapStyle} data-lane="${lane}" data-terrain="${linfo.terrain || ''}">
         <div class="cell site-cell enemy" data-row="es">${es ? siteHTML(es) : '<div class="plot"></div>'}</div>
         <div class="cell unit-cell enemy" data-row="eu">${eu ? unitHTML(eu) : '<div class="slot"></div>'}</div>
-        <div class="${gapCls}" ${gapStyle} data-insp="lane" data-lane="${lane}">${gapInner}</div>
+        <div class="${gapCls}" ${gapStyle} data-insp="lane" data-lane="${lane}">${gapInner}${marker ? `<b class="mark">${marker}</b>` : ''}</div>
         <div class="cell unit-cell mine" data-row="mu">${mu ? unitHTML(mu) : slot}</div>
         <div class="cell site-cell mine" data-row="ms">${ms ? siteHTML(ms) : plot}</div>
       </div>`;
@@ -301,16 +310,7 @@
       if (sel && sel.kind === 'card' && sel.hand === hc.uid) cls.push('selected');
       return cardHTML(d, { cost, cls: cls.join(' '), attrs: `data-hand="${hc.uid}" data-card="${hc.id}"` });
     }).join('');
-    const cards = el.children;
-    const n = cards.length;
-    if (n > 1) {
-      const cw = cards[0].offsetWidth;
-      const W = el.clientWidth - 16;
-      const gap = Math.round(cw * 0.05);
-      let ml = gap;
-      if (n * cw + (n - 1) * gap > W) ml = (W - n * cw) / (n - 1);
-      for (let i = 1; i < n; i++) cards[i].style.marginLeft = ml + 'px';
-    }
+    el.classList.toggle('compact', p.hand.length * 18 * parseFloat(getComputedStyle(document.documentElement).fontSize) > el.clientWidth);
     $('#hand-1').innerHTML = g.players[BOT].hand.map(() => '<div class="card-back">✦</div>').join('');
   }
 
@@ -318,6 +318,7 @@
     if (g.over) return '';
     if (g.active !== HUMAN) return 'The enemy is acting…';
     if (busy) return '';
+    if (E.discardDue(g, HUMAN)) return 'Your hand is over its limit. Click a card in your hand to choose what to discard.';
     if (!sel) return 'Your turn. Click a card to play it, or a glowing unit to attack or move.';
     if (sel.kind === 'unit') {
       const name = CARDS[E.find(g, sel.uid).unit.id].name;
@@ -349,6 +350,7 @@
     }
     const btn = $('#end-turn');
     btn.disabled = locked();
+    $('#btn-quit').disabled = busy || g.over;
     btn.textContent = g.active === HUMAN ? 'End Turn' : 'Enemy Turn';
     const idle = !locked() && !p.hand.some((hc) => E.canPlay(g, HUMAN, hc))
       && !p.board.some((u) => E.attackTargets(g, u).length) && !E.canUsePower(g, HUMAN);
@@ -363,8 +365,53 @@
     renderField();
     renderHand();
     renderMid();
+    renderObjective();
+    for (const el of document.querySelectorAll('#table [data-card], #table [data-insp], .slot-target, .slot-move')) el.tabIndex = 0;
+    if ($('#inspector .insp-preview') || $('#inspector .insp-leader')) $('#inspector').innerHTML = '';
+    if (sel?.kind === 'card') {
+      const h = g.players[0].hand.find(h => h.uid === sel.hand);
+      if (h) inspectCard(h.id, { hand: h.uid });
+    }
     g.players.forEach((p) => { p.board.forEach((u) => seen.add(u.uid)); p.sites.forEach((s) => seen.add(s.uid)); });
   }
+
+  function renderObjective() {
+    const el = $('#objective'), q = g.scenario;
+    el.classList.toggle('hidden', !q);
+    if (!q) return;
+    const cycle = Math.ceil(g.turn / 2) || 1;
+    const m = activeMode.mission;
+    let note = q.message || Story.chapters[m.num - 1].aim;
+    if (q.tutorial && cycle <= 2 && !q.dismissed) {
+      if (cycle === 1) note = g.players[0].board.length ?
+        'New units rest. End your turn to ready them. A staffed Landing Site earns 1 Research each turn.' :
+        'Choose Seedcaster. Try lane 4 to staff your Landing Site and send a Sprout to the pod, or lane 2 to spread toward the flank.';
+      else {
+        const worm = E.unitAt(g, BOT, 3);
+        const inReach = worm && g.players[HUMAN].board.some(u => E.attackTargets(g, u).some(t => t.k === 'u' && t.uid === worm.uid));
+        note = inReach && worm.id === 'mind_worm'
+          ? 'The Mind Worm blocks your path and hits back for 2. Inspect the fight. Try Graft before attacking, or move away.'
+          : 'Choose a ready unit. Red targets let you attack. Blue slots let you move instead. An open path lets you hit the colony.';
+      }
+      note += ' <button id="skip-hints" class="btn ghost small">Hide tips</button>';
+    } else if (q.id === 'c7' && cycle < 5) {
+      note = `${cycle === 4 ? 'Last chance! ' : ''}Hold lanes 2 and 6 when cycle 5 begins. Unprotected lanes turn to fungus. ${[1,5].filter(i => E.unitAt(g, 0, i)).length}/2 held.`;
+    } else if (q.id === 'c3' && cycle <= 2 && !q.secured) {
+      const witness = g.players[0].board.find(u => u.uid === q.witness);
+      note = q.archive ? 'Staff the Network Node in lane 4 when cycle 3 begins to copy the recording.' :
+        witness ? `Return the Survey Drone in lane ${witness.lane + 1} to your hand before cycle 3 to save the witness.` :
+          'Contact lost. Defeat Solis to continue the search.';
+    } else if (q.id === 'c4' && E.siteAt(g, 1, 1)?.id !== 'solar_array') {
+      note = 'The lane 2 collector is down. Press the attack on Vance’s colony.';
+    } else if (q.id === 'c2' && cycle <= 2) {
+      const rover = g.players[0].board.find(u => u.uid === q.courier);
+      note = rover ? `Protect the courier in lane ${rover.lane + 1} through cycle 2. ${cycle === 1 ? 'Incoming flight · lane 7.' : q.message || ''}` : 'Courier lost. Win to continue to the Spire.';
+    }
+    el.innerHTML = `<b>${m.title} · Cycle ${cycle}</b><div>${note}</div>`;
+  }
+  $('#objective').addEventListener('click', e => {
+    if (e.target.closest('#skip-hints')) { g.scenario.dismissed = true; renderObjective(); }
+  });
 
   function warn(text) {
     hintMsg = { text, warn: true };
@@ -410,27 +457,59 @@
     if (!g || !sel || sel.kind !== 'unit' || !isTarget(ref)) return '';
     const af = E.find(g, sel.uid);
     if (!af) return '';
-    const a = af.unit;
-    const aAtk = E.effectiveAtk(g, a, ref, true);
-    const aPsi = E.hasKw(g, a, 'psi');
-    if (ref.k === 'u') {
-      const df = E.find(g, ref.uid);
-      if (!df) return '';
-      const d = df.unit;
-      const dAtk = E.hasKw(g, a, 'artillery') ? 0 : E.effectiveAtk(g, d, E.unitRef(a), false);
-      const dPsi = E.hasKw(g, d, 'psi');
-      const dealTxt = !aPsi && d.kw.shield ? '0 (Shield popped)' : `${aAtk}${aPsi ? ' Psi' : ''}${aAtk >= d.hp ? ' — LETHAL' : ''}`;
-      const takeTxt = dAtk === 0
-        ? (E.hasKw(g, a, 'artillery') ? '0 (Artillery)' : '0')
-        : (!dPsi && a.kw.shield ? '0 (Shield popped)' : `${dAtk}${dPsi ? ' Psi' : ''}${dAtk >= a.hp ? ' — YOUR UNIT DIES' : ''}`);
-      return `<div class="insp-preview"><b>⚔️ Combat Preview</b><br>Deals: <b>${dealTxt}</b> · Takes: <b>${takeTxt}</b></div>`;
+    const hit = E.previewAttack(g, af.unit, ref);
+    const dealt = hit.shield ? 'Shield breaks' : `${hit.dealt}${hit.psi ? ' Psi' : ''}${hit.armor ? ' (' + hit.armor + ' absorbed)' : ''}`;
+    const taken = hit.ownShield ? 'Shield breaks' : `${hit.taken}${hit.counterPsi && hit.taken ? ' Psi' : ''}`;
+    return `<div class="insp-preview"><b>${ref.k === 'u' ? 'Combat' : ref.k === 's' ? 'Raid' : 'Strike'} preview</b>
+      <br>Deals ${dealt}${hit.lethal ? ref.k === 's' ? ' · RAZES' : ' · LETHAL' : ''}
+      ${ref.k === 'u' ? ' · Takes ' + taken : ''}${hit.dies ? ' · YOUR UNIT DIES' : ''}</div>`;
+  }
+
+  function clearDestinations() {
+    for (const el of document.querySelectorAll('#lanes .claim, #lanes .sprout-ghost')) el.classList.remove('claim', 'sprout-ghost');
+  }
+
+  function inspectDestination(cell) {
+    const lane = +cell.closest('.lane').dataset.lane;
+    const moving = sel.kind === 'unit' && E.find(g, sel.uid)?.unit;
+    const hc = g.players[0].hand.find(h => h.uid === sel.hand);
+    const id = moving ? moving.id : hc?.id;
+    const notes = [];
+    const row = cell.dataset.row;
+    const mark = (i, card, unit) => {
+      const l = g.lanes[i], site = E.siteAt(g, HUMAN, i);
+      const box = document.querySelector(`#lanes .lane[data-lane="${i}"]`);
+      if (l.pod) {
+        box.classList.add('claim');
+        notes.push(`Lane ${i + 1} · ${g.scenario?.tutorial && g.turn === 1 ? 'Medical Log · +2 Research' : 'Random supply'}`);
+      }
+      if (site) notes.push(`${CARDS[site.id].name} staffed${E.siteActive(g, site) && ['landing','archive_vault'].includes(site.id) ? ' · +1 Research next turn' : ''}`);
+      if (l.terrain === 'fungus' && card) {
+        const native = card.native || card.faction === 'rootbound';
+        notes.push(`Fungus · ${native ? 'heal 1 at turn end' : E.doctrine(g, 0).fungusSafe ? 'protected by Green' : '1 damage at turn end'}`);
+      }
+      if (l.terrain === 'monolith' && !unit?.monolithUsed) notes.push('Monolith · +1/+1 and heal 2 at turn end');
+      if (l.terrain && !['monolith', 'fungus'].includes(l.terrain)) notes.push(TERRAIN[l.terrain].text);
+    };
+    if (moving) {
+      notes.push(moving.attacked ? 'Already attacked' : E.hasKw(g, moving, 'mobile') ? 'Mobile · can still attack' : 'Uses your attack');
+      const left = E.siteAt(g, 0, moving.lane);
+      if (left) notes.push(`Leaves ${CARDS[left.id].name} unstaffed`);
     }
-    if (ref.k === 's') {
-      const sf = E.findSite(g, ref.uid);
-      const hp = sf ? sf.site.hp : 0;
-      return `<div class="insp-preview"><b>⚔️ Raid Preview</b><br>Deals <b>${aAtk}</b> to location${aAtk >= hp ? ' — RAZES!' : ''}.</div>`;
+    if (row === 'ms') notes.push(E.unitAt(g, 0, lane) ? 'Staffed on arrival' : 'Unstaffed on arrival');
+    else {
+      mark(lane, CARDS[id], moving);
+      if (!moving && id === 'seedcaster') {
+        const i = E.nearestEmpty(g, HUMAN, lane, true);
+        if (i != null) {
+          $(`#lanes .lane[data-lane="${i}"] .mine .slot`).classList.add('sprout-ghost');
+          notes.push(`Sprout → lane ${i + 1}${g.lanes[lane].pod && !(g.scenario?.tutorial && g.turn === 1) ? ' unless a pod summons a unit first' : ''}`);
+          mark(i, CARDS.sprout);
+        } else notes.push('No space for a Sprout');
+      }
     }
-    return `<div class="insp-preview"><b>⚔️ Strike Preview</b><br>Deals <b>${aAtk}${aPsi ? ' Psi' : ''}</b> to enemy colony.</div>`;
+    $('#inspector').innerHTML = `<div class="insp-leader"><div class="nm">${moving ? 'Move' : row === 'ms' ? 'Build' : 'Deploy'} · Lane ${lane + 1}</div>
+      <div class="insp-notes">${notes.map(n => `<div>${n}</div>`).join('')}</div></div>` + (id ? cardHTML(CARDS[id]) : '');
   }
 
   function inspectCard(id, o, into) {
@@ -479,7 +558,7 @@
         }
       }
     }
-    if (d.flavor) notes.push(`<div class="insp-flavor">${d.flavor}</div>`);
+    if (d.flavor && d.text) notes.push(`<div class="insp-flavor">${d.flavor}</div>`);
     kws.forEach((k) => notes.push(`<div><b>${KW[k].name}</b> — ${KW[k].text}</div>`));
     GLOSSARY.forEach(([re, name, text]) => { if (re.test(d.text)) notes.push(`<div><b>${name}</b> — ${text}</div>`); });
     if (d.type === 'site' && !d.project) notes.push(`<div><b>Location</b> — Built behind a lane. Razing deals ${E.RAZE_DAMAGE} damage to its colony.</div>`);
@@ -518,7 +597,7 @@
         <div>${f.power.text}</div>`;
     } else if (what === 'research') {
       html = `<div class="big">🔬</div><div class="nm">Research ${p.research}</div>
-        <div class="sub">Every Order gives 1 Research, as does a staffed Landing Site each cycle.</div>
+        <div class="sub">Orders except Energy Cells grant 1 Research. Staff your Landing Site for 1 each cycle.</div>
         <div class="insp-notes">${ms.map((m, i) =>
           `<div><b>${m} Research</b> — ${E.MILESTONE_TEXT[i]} ${p.research >= m ? '✔' : ''}</div>`).join('')}
           <div><b>${E.ASCENT_RESEARCH} Research + The Voice of Planet</b> — Instant Transcendence Victory!</div>
@@ -530,20 +609,24 @@
       const prev = combatPreviewNote({ k: 'l', pid });
       html = `<div class="big ${lHasArt ? 'has-art' : ''}">${lHasArt ? artImg(lArtId) : (isBoss ? g.bossArt : f.art)}</div>
         <div class="nm">${isBoss ? g.bossName : f.leader}</div>
-        <div class="sub">${f.name}<br>“${f.motto}”</div>
+        <div class="sub">${isBoss ? activeMode.mission?.bossFlavor || 'The world has learned to speak.' : f.name + '<br>“' + f.motto + '”'}</div>
         <div>Colony integrity ${Math.max(0, p.hp)} / ${p.maxHp}${p.armor ? ` · Armor ${p.armor}` : ''}</div>
         <div class="insp-notes">${prev}${p.pact ? `<div><b>🤝 Pact with ${facName(p.pact)}</b> — This deck includes up to ${Decks.PACT_LIMIT} ${facName(p.pact)} cards.</div>` : ''}<div><b>${doc.icon} ${doc.name}</b> — ${doc.benefit} ${doc.drawback !== 'None.' ? '<i>(' + doc.drawback + ')</i>' : ''}</div></div>`;
     }
     $('#inspector').innerHTML = `<div class="insp-leader f-${p.faction}">${html}</div>`;
   }
 
-  document.addEventListener('mouseover', (e) => {
+  function inspectTarget(e) {
     if (e.target.closest('#screen-builder')) {
       const c = e.target.closest('[data-card]');
       if (c && CARDS[c.dataset.card]) inspectCard(c.dataset.card, null, $('#bd-inspector'));
       return;
     }
     if (!g || !e.target.closest('#screen-game')) return;
+    clearDestinations();
+    if (!e.target.closest('#inspector')) $('#inspector').scrollTop = 0;
+    const cell = e.target.closest('#lanes .cell');
+    if (sel && cell?.querySelector('.slot-target, .slot-move')) return inspectDestination(cell);
     const t = e.target.closest('[data-card],[data-insp]');
     if (!t) return;
     if (t.dataset.card) {
@@ -558,6 +641,15 @@
       const holder = t.closest('[data-pid],[data-leader],[data-power]');
       const pid = +(holder.dataset.pid || holder.dataset.leader || holder.dataset.power);
       inspectLeader(pid, t.dataset.insp);
+    }
+  }
+  document.addEventListener('mouseover', inspectTarget);
+  document.addEventListener('focusin', inspectTarget);
+  document.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') inspectTarget(e); });
+  document.addEventListener('keydown', e => {
+    if (['Enter',' '].includes(e.key) && e.target.matches('#table div[tabindex], [data-draft-card][role="button"]')) {
+      e.preventDefault();
+      e.target.click();
     }
   });
 
@@ -681,7 +773,8 @@
     let designed = null;
     evs.forEach((e) => {
       const foe = e.pid === BOT ? 'foe' : '';
-      if (e.t === 'dmg' || e.t === 'heal' || e.t === 'block' || e.t === 'armor' || e.t === 'jam' || e.t === 'promote' || e.t === 'noreturn') {
+      if (e.t === 'radio') logLine(esc(e.text), 'gold');
+      else if (e.t === 'dmg' || e.t === 'heal' || e.t === 'block' || e.t === 'armor' || e.t === 'jam' || e.t === 'promote' || e.t === 'noreturn') {
         const el = elFor(e.ref);
         pend.push({ e, rect: el ? el.getBoundingClientRect() : null });
         if (e.t === 'dmg') (e.psi ? SFX.psi() : SFX.dmg());
@@ -743,8 +836,8 @@
         logLine(`${laneName(e.lane)} is now <b>${e.terrain ? TERRAIN[e.terrain].name : 'Clear Dust'}</b>.`, 'sys');
       } else if (e.t === 'fatigue') {
         logLine(`${e.pid === HUMAN ? 'Your' : "The enemy's"} deck is empty — the colony takes ${e.n} damage.`, 'sys');
-      } else if (e.t === 'burn') {
-        logLine(`${e.pid === HUMAN ? 'Your' : "The enemy's"} hand is full — ${e.pid === HUMAN ? logCard(e.id) : 'a card'} is lost.`, 'sys');
+      } else if (e.t === 'discard') {
+        logLine(`${e.pid === HUMAN ? 'Your' : "The enemy's"} hand is over its limit — ${e.pid === HUMAN ? 'you discard ' + logCard(e.id) : 'the enemy discards a card'}.`, 'sys');
       } else if (e.t === 'mulligan') {
         logLine(e.n ? `${who(e.pid)} swapped ${e.n} card${e.n > 1 ? 's' : ''} of the opening hand.` : `${who(e.pid)} kept the opening hand.`, foe);
       } else if (e.t === 'design') {
@@ -950,20 +1043,17 @@
   function explainBadAttack(ref) {
     const u = E.find(g, sel.uid).unit;
     const front = E.frontEnemies(g, u);
+    const aerial = E.hasKw(g, u, 'aerial');
+    const required = front.find(x => E.hasKw(g, x, aerial ? 'interceptor' : 'guard'));
+    const label = x => `${CARDS[x.id].name} in ${laneName(x.lane)}`;
     if (!E.canAttack(g, u)) return warn('That unit can still move, but it cannot attack this turn.');
     if (ref.k === 'u') {
       const t = E.find(g, ref.uid).unit;
       if (Math.abs(t.lane - u.lane) > E.reach(g, u)) return warn('Out of reach — check lane Reach (or move onto a High Ridge).');
-      if (E.hasKw(g, u, 'aerial')) return warn('An enemy Interceptor opposite or adjacent must be attacked first!');
-      return warn('An enemy Guard opposite or adjacent must be attacked first.');
     }
+    if (required) return warn(`${label(required)} has ${aerial ? 'Interceptor' : 'Guard'}. Attack it first.`);
     if (u.summonedTurn === g.turn) return warn('On the turn it arrives, a Blitz unit can only attack units.');
-    const aerial = E.hasKw(g, u, 'aerial');
-    if (aerial && front.some((x) => E.hasKw(g, x, 'interceptor'))) {
-      return warn('An enemy Interceptor is opposite or adjacent — it screens locations and the colony against Aerial units.');
-    }
-    if (!aerial && front.some((x) => E.hasKw(g, x, 'guard'))) return warn('An enemy Guard opposite or adjacent must be attacked first.');
-    if (ref.k === 'l') return warn('An enemy unit is opposite or adjacent to this unit — it screens the colony.');
+    if (ref.k === 'l') return warn(`${front.map(label).join(' and ')} ${front.length === 1 ? 'screens' : 'screen'} the colony.`);
     const st = E.findSite(g, ref.uid);
     if (!st || Math.abs(st.site.lane - u.lane) > E.reach(g, u)) return warn('That location is out of reach.');
     const lo = Math.min(u.lane, st.site.lane), hi = Math.max(u.lane, st.site.lane);
@@ -997,6 +1087,8 @@
   $('#screen-game').addEventListener('click', (e) => {
     if (e.target.closest('#side')) return;
     if (e.target.closest('#end-turn')) return endTurn();
+    // the way back to the discard chooser, should it ever be closed with the discard still owed
+    if (g && !busy && !g.over && g.active === HUMAN && E.discardDue(g, HUMAN) && e.target.closest('[data-hand]')) return checkDiscard();
     if (locked()) return;
     if (e.target.closest('#archive-btn')) {
       if (sel && sel.kind === 'card') return humanAct({ type: 'archive', hand: sel.hand });
@@ -1052,9 +1144,45 @@
   function closeModal() { designer = null; modePickHand = null; $('#modal').classList.add('hidden'); }
 
   /* ============================================================ Forecast & Modal Order pickers */
+  /** Open whichever choice the game is waiting on from the player: a Forecast first, then a hand over its limit. */
   function checkForecast() {
-    if (!g || g.over || !g.forecast || g.forecast.pid !== HUMAN) return;
-    showForecast();
+    if (!g || g.over) return;
+    if (g.forecast && g.forecast.pid === HUMAN) return showForecast();
+    checkDiscard();
+  }
+
+  /* ---- hand limit: the player chooses what to discard ---- */
+  let discardSel = null; // while the chooser is open: the uids of the hand cards marked to discard, oldest mark first
+  function checkDiscard() {
+    if (!g || g.over || !E.discardDue(g, HUMAN)) return;
+    discardSel = new Set();
+    showDiscard();
+  }
+
+  function showDiscard() {
+    const p = g.players[HUMAN];
+    const due = E.discardDue(g, HUMAN);
+    const cards = p.hand.map((hc) => {
+      const out = discardSel.has(hc.uid);
+      return cardHTML(CARDS[hc.id], { cost: E.cost(g, HUMAN, hc), cls: 'mull-card' + (out ? ' out' : ''), attrs: `data-discard="${hc.uid}"`, extra: out ? '<div class="mull-x">✕ Discard</div>' : '' });
+    }).join('');
+    const left = due - discardSel.size;
+    openModal(`<div class="mull discard-pick f-${p.faction}">
+      <h2>Hand Limit</h2>
+      <p class="dz-sub">You hold ${p.hand.length} cards and your hand keeps ${E.maxHand(g, HUMAN)}. Click the ${due > 1 ? due + ' cards' : 'card'} you would rather give up. A discarded card is gone for the rest of the game.</p>
+      <div class="mull-row">${cards}</div>
+      <div class="modal-actions"><button class="btn primary" data-discardgo="1" ${left ? 'disabled' : ''}>${left ? `Choose ${left} more` : `Discard ${due > 1 ? due + ' cards' : 'this card'}`}</button></div>
+    </div>`, false);
+  }
+
+  function finishDiscard() {
+    const uids = Array.from(discardSel);
+    if (!E.resolveDiscard(g, HUMAN, uids)) return;
+    discardSel = null;
+    closeModal();
+    SFX.click();
+    flush();
+    render();
   }
 
   function showForecast() {
@@ -1096,6 +1224,10 @@
   }
 
   /* ============================================================ Design Workshop picker */
+  const blueprints = [
+    { chassis: 'inf', weapon: 'w1', armor: 'a3', abilities: ['guard'] },
+    { chassis: 'inf', weapon: 'w2', armor: 'a2', abilities: [] },
+  ];
   function openDesigner(uid) {
     const base = { chassis: 'inf', weapon: 'w2', armor: 'a3', abilities: [] };
     const start = lastDesign && !Design.why(g, HUMAN, lastDesign) ? lastDesign : base;
@@ -1152,6 +1284,10 @@
     openModal(`<div class="dz f-${g.players[HUMAN].faction}">
       <h2>${CARDS[hc.id].art} ${esc(CARDS[hc.id].name)}</h2>
       <p class="dz-sub">Pick one part from each column. You have <b>${p.research} Research</b>. ${tierNote} Every 2 points cost 1 Energy${disc ? ` (${CARDS[hc.id].name} discounts the finished unit by ${disc})` : ''}.</p>
+      <div class="quick-designs">Ready designs ${blueprints.map((bp,i) => {
+        const card = Design.build(bp);
+        return `<button class="btn small" data-blueprint="${i}">${card.name} · ${card.atk}/${card.hp} · ${Math.max(0,card.cost - disc)} E</button>`;
+      }).join('')}</div>
       <div class="dz-body">
         <div class="dz-cols">${Design.SLOTS.map(column).join('')}</div>
         <div class="dz-side">
@@ -1209,6 +1345,25 @@
       return;
     }
 
+    // hand limit: choosing what to discard
+    if (discardSel && !(g && !g.over && E.discardDue(g, HUMAN))) discardSel = null; // the game it belonged to is gone
+    if (discardSel) {
+      const c = e.target.closest('[data-discard]');
+      if (c) {
+        const uid = +c.dataset.discard;
+        if (discardSel.has(uid)) discardSel.delete(uid);
+        else {
+          // marking one card too many takes the oldest mark off, so a single discard is one click to change
+          if (discardSel.size >= E.discardDue(g, HUMAN)) discardSel.delete(discardSel.values().next().value);
+          discardSel.add(uid);
+        }
+        SFX.click();
+        return showDiscard();
+      }
+      if (e.target.closest('[data-discardgo]')) finishDiscard();
+      return;
+    }
+
     // Forecast look-ahead picker
     if (g && g.forecast && g.forecast.pid === HUMAN) {
       const fp = e.target.closest('[data-fcpick]');
@@ -1246,6 +1401,12 @@
 
     // Design Workshop picker
     if (designer) {
+      const quick = e.target.closest('[data-blueprint]');
+      if (quick) {
+        const bp = blueprints[+quick.dataset.blueprint];
+        designer = { ...bp, abilities: bp.abilities.slice(), hand: designer.hand };
+        return renderDesigner();
+      }
       const part = e.target.closest('[data-dzpart]');
       if (part) { const [slot, id] = part.dataset.dzpart.split(':'); return designerPick(slot, id); }
       const dz = e.target.closest('[data-dz]');
@@ -1253,6 +1414,17 @@
       return;
     }
 
+    const branch = e.target.closest('[data-branch]');
+    if (branch) {
+      const route = Decks.story() || Story.start();
+      const m = CAMPAIGN[route.next];
+      if (!m) return;
+      const tutorial = branch.dataset.branch === 'tutorial';
+      const choices = { ...route.choices, [m.id]: branch.dataset.branch };
+      const loan = !!$('#loan')?.checked;
+      closeModal();
+      return launchCampaignMission(m, { route, choices, tutorial, loan });
+    }
     // Campaign launch
     const campGo = e.target.closest('[data-camp]');
     if (campGo) {
@@ -1261,19 +1433,16 @@
       return;
     }
 
-    // Expedition Draft picks
-    const dpick = e.target.closest('[data-dpick]');
-    if (dpick) {
-      const idx = +dpick.dataset.dpick;
+    const edit = e.target.closest('[data-dpick],[data-undo],[data-refit]');
+    if (edit) {
       const run = Decks.getDraft();
-      if (run && run.pendingDraft && run.pendingDraft[idx]) {
-        run.deck = run.deck.concat(run.pendingDraft[idx].cards);
-        run.pendingDraft = null;
-        Decks.saveDraft(run);
-        SFX.pod();
-        return showDraftModal();
-      }
-      return;
+      if (!run) return;
+      if (edit.hasAttribute('data-dpick')) Decks.pickBundle(run, +edit.dataset.dpick);
+      else if (edit.hasAttribute('data-undo')) Decks.undoBundle(run);
+      else Decks.refit(run, +$('#refit-card').value, edit.dataset.refit === 'upgrade');
+      Decks.saveDraft(run);
+      SFX.click();
+      return showDraftModal();
     }
 
     const b = e.target.closest('[data-do]');
@@ -1281,17 +1450,20 @@
     const what = b.dataset.do;
     if (what === 'draft-new') { Decks.startDraft(myFaction, myDoctrine); return showDraftModal(); }
     if (what === 'draft-fight') { closeModal(); return launchDraftBattle(); }
-    if (what === 'draft-abandon') { Decks.clearDraft(); return showDraftModal(); }
+    if (what === 'draft-abandon') {
+      if (Decks.getDraft()?.stage >= 5) { Decks.clearDraft(); return showDraftModal(); }
+      return confirmModal('Abandon expedition?', 'Your current deck and progress will be lost.', 'Abandon', () => { Decks.clearDraft(); renderTitle(); });
+    }
 
     closeModal();
     if (what === 'confirm-yes') { const fn = confirmYes; confirmYes = null; if (fn) fn(); return; }
     if (what === 'rematch') startCurrentModeAgain();
-    if (what === 'next-camp') {
-      const nextIdx = CAMPAIGN.findIndex((x) => x.id === activeMode.mission.id) + 1;
-      if (CAMPAIGN[nextIdx]) launchCampaignMission(CAMPAIGN[nextIdx]);
-      else showCampaignModal();
-    }
-    if (what === 'draft-continue') showDraftModal();
+    if (what === 'brief') { showTitle(); showStory(); }
+    if (what === 'sectors') { showTitle(); showCampaignModal(); }
+    if (what === 'restart-story') { Decks.saveStory(null); renderTitle(); showStory(); }
+    if (what === 'ascent') { syncFactionDefaults('synod'); pickDeck('transcend'); renderTitle(); }
+    if (what === 'draft-continue') { showTitle(); showDraftModal(); }
+    if (what === 'draft-concede') { g.over = true; g.winner = BOT; g.winReason = 'concede'; gameOver(); }
     if (what === 'title') showTitle();
   });
 
@@ -1300,12 +1472,16 @@
     const terrs = Object.values(TERRAIN).map((t) => `<span>${t.icon} ${t.name}</span><span>${t.text}</span>`).join('');
     openModal(`<div class="help">
       <h2>How to play Tau Ceti</h2>
+      <div class="rules-tools"><input id="rules-find" type="search" placeholder="Search rules and keywords…" aria-label="Search rules">
+        <button class="btn ghost small" data-do="close">Close</button></div>
       <div class="cols">
         <div>
           <h3>Goal & Victory</h3>
-          <p>Reduce the enemy colony’s integrity from ${E.START_HP} to 0 — OR complete <b>The Voice of Planet</b> and reach <b>${E.ASCENT_RESEARCH} Research</b> for an instant <b>Transcendence Victory</b>.</p>
+          <p>Reduce enemy Integrity to 0 — OR complete <b>The Voice of Planet</b> and reach <b>${E.ASCENT_RESEARCH} Research</b> for an instant <b>Transcendence Victory</b>. Only the Transcendence Protocol preset includes this Project. ${g ? '' : '<button class="btn small" data-do="ascent">Select Transcendence Protocol</button>'}</p>
           <h3>The 7-Lane Planet</h3>
           <ul>
+            <li>Draw a card and refill your Energy each turn. Your Energy capacity grows by 1. Spend it on cards and your once-per-turn power.</li>
+            <li>New units normally rest. On later turns choose <b>move or attack</b>. Defenders usually retaliate even when destroyed.</li>
             <li>Each lane holds one <b>unit</b> in front, one <b>location</b> behind, and a shared <b>Planetary Terrain</b> tile in the center.</li>
             <li>Units reach their own lane and neighbouring lanes (+1 Reach on a <b>High Ridge</b> or with <b>Artillery</b>).</li>
             <li>An enemy <b>Guard</b> opposite or beside a ground unit must be attacked first. Otherwise it may strike any enemy unit in reach.</li>
@@ -1329,17 +1505,39 @@
           </div>
           <h3>Opening Hand</h3>
           <p>The first player starts with ${E.START_CARDS} cards and ${E.FIRST_HP} extra Integrity; the second gets ${E.SECOND_EXTRA_CARDS} more cards and an Energy Cell. Before the first turn you may <b>swap</b> any cards of your opening hand for new ones from your deck, once.</p>
+          <h3>Hand Limit</h3>
+          <p>Your hand keeps ${E.MAX_HAND} cards. A card you draw or receive beyond that still reaches your hand, and you then choose which cards to <b>discard</b> before you do anything else. A discarded card is gone.</p>
           <h3>Decks & Pacts</h3>
           <p>A deck is ${Decks.DECK_SIZE} cards: up to 2 copies of each card, 1 of a Secret Project. Your <b>faction</b> supplies the leader and leader power. You may sign a <b>Pact</b> with one other faction and include up to ${Decks.PACT_LIMIT} of its cards — but not its Secret Project. Build your own in the <b>Deckbuilder</b>.</p>
           <h3>Design Workshop</h3>
           <p>The <b>Design Workshop</b> Order builds a unit card to your own plan: a chassis, a weapon, armor and an ability. Parts unlock with Research at Tech 4, 8 and ${Design.SECOND_SLOT_TECH}, your faction (and Pact partner) each add a signature part, and the unit’s Energy cost is the sum of its parts.</p>
           <h3>Research & Doctrines</h3>
-          <p>Every Order and every staffed Landing Site grants Research. Milestones grant permanent Breakthroughs, and your <b>Doctrine</b> trades one planetary advantage against a sharp drawback.</p>
+          <p>Orders give 1 Research, except Energy Cells. A staffed Landing Site gives 1 each cycle. Milestones grant permanent Breakthroughs, and your <b>Doctrine</b> trades one planetary advantage against a sharp drawback.</p>
         </div>
       </div>
       <div class="modal-actions"><button class="btn primary" data-do="close">Got it</button></div>
     </div>`);
   }
+
+  $('#modal').addEventListener('input', e => {
+    if (e.target.id !== 'rules-find') return;
+    const query = e.target.value.trim().toLowerCase();
+    for (const heading of document.querySelectorAll('.help h3')) {
+      const block = heading.nextElementSibling;
+      const match = heading.textContent.toLowerCase().includes(query);
+      if (block.matches('.kw-list')) {
+        const terms = [...block.children];
+        for (let i = 0; i < terms.length; i += 2) {
+          const show = match || (terms[i].textContent + ' ' + terms[i+1].textContent).toLowerCase().includes(query);
+          terms[i].classList.toggle('hidden', !show);
+          terms[i+1].classList.toggle('hidden', !show);
+        }
+      }
+      const hidden = !match && !block.textContent.toLowerCase().includes(query);
+      heading.classList.toggle('hidden', hidden);
+      block.classList.toggle('hidden', hidden);
+    }
+  });
 
   function showDeck(fid) {
     const f = FACTIONS[fid];
@@ -1720,13 +1918,7 @@
     renderBuilderLibrary();
   }
 
-  function renderBuilderDeck() {
-    const deck = builderDeck();
-    const list = deck.cards;
-    const total = list.length;
-    const v = Decks.validate(deck);
-    const pactN = v.pact;
-
+  function deckStats(list) {
     const buckets = [0, 0, 0, 0, 0, 0, 0, 0];
     list.forEach((id) => { buckets[Math.min(7, CARDS[id].cost)]++; });
     const maxB = Math.max(1, ...buckets);
@@ -1743,6 +1935,18 @@
     const projects = count((c) => c.project);
     const sites = count((c) => c.type === 'site') - projects;
     const heavy = count((c) => c.cost >= 5);
+
+    return { curve, units, orders, projects, sites, heavy };
+  }
+
+  function renderBuilderDeck() {
+    const deck = builderDeck();
+    const list = deck.cards;
+    const total = list.length;
+    const v = Decks.validate(deck);
+    const pactN = v.pact;
+
+    const { curve, units, orders, projects, sites, heavy } = deckStats(list);
 
     // Rule problems (block play) and softer advice (does not).
     const issues = v.errors.filter((e) => !/^Deck must have/.test(e)).map((e) => `<div class="bd-issue err">${e}</div>`);
@@ -1840,12 +2044,44 @@
   });
 
   /* ============================================================ Planetary Conquest Campaign */
+  function showStory() {
+    const route = Decks.story() || Story.start();
+    const m = CAMPAIGN[route.next];
+    if (!m) return openModal(`<div class="result win"><h2>Last transmission</h2>
+      <p>${esc(route.last)}</p><p>All seven sectors complete. Starting again replaces this story. Sector medals stay unlocked.</p>
+      <div class="modal-actions"><button class="btn ghost" data-do="close">Back</button>
+      <button class="btn primary" data-do="restart-story">New story</button></div></div>`);
+    const ch = Story.chapters[route.next];
+    const rival = FACTIONS[m.opp];
+    const decisions = ch.choices || [
+      ['tutorial', 'Guided landing', 'Two guided cycles with Canopy Swarm. Learn to deploy, move and fight.'],
+      ['skip', 'Skip guidance', 'Use your selected deck and a regular opening hand.'],
+    ];
+    const debt = m.id === 'c6' && route.choices.c4 === 'debt';
+    const quote = m.id === 'c7' && route.choices.c2 === 'sleepers' ?
+      'Planetmind, in Ortega’s voice • “You called it salvage. I have forty thousand names for it.”' : ch.line;
+    openModal(`<div class="briefing f-${m.bossName ? 'boss' : m.opp}">
+      <span class="eyebrow">Echoes of the Perihelion · ${m.num} / 7 · ${m.region}</span>
+      <h2>${m.title}</h2>
+      ${route.last ? `<p>${esc(route.last)}</p>` : ''}
+      <div class="transmission">${artImg('leader_' + (m.bossName ? 'boss' : m.opp))}<i>${quote}</i></div>
+      <p><b>${m.bossName || rival.leader} · ${m.oppHp} HP · ${BIOMES[m.biome].name}</b><br>
+      ${ch.aim} ${debt ? 'Vance collects his debt. Vane starts with an extra Energy Cell.' : ''}</p>
+      <p>Win the duel to advance. Field objectives are optional. Choices save on victory.</p>
+      <div class="records">${Story.logs.map(id => `<span class="${route.records.includes(id) ? 'found' : ''}">${route.records.includes(id) ? '✓' : '○'} ${CARDS[id].name.split(': ')[1]}</span>`).join('')}</div>
+      <p>Selected deck · ${esc(activeDeck().name)} · ${DOCTRINES[myDoctrine].name} · ${myDiff}</p>
+      ${route.next ? '<label><input type="checkbox" id="loan"> Borrow all three Black Box cards for this battle (+3 cards)</label>' : ''}
+      <div class="decisions">${decisions.map(([key, title, detail]) => `<button data-branch="${key}"><strong>${title} →</strong>${detail}</button>`).join('')}</div>
+      <div class="modal-actions"><button class="btn ghost small" data-do="close">Back to setup</button></div>
+    </div>`);
+  }
+
   function showCampaignModal() {
     const prog = Decks.getCampaignProgress();
     const f = FACTIONS[myFaction];
     openModal(`<div class="camp-wrap">
-      <h2>🪐 Planetary Conquest</h2>
-      <p>Lead <b>${f.name}</b> across all seven regions of Tau Ceti. Each rival holds a fortified biome with a signature Doctrine and deck. (${prog.cleared.length} / ${CAMPAIGN.length} sectors conquered)</p>
+      <h2>Sector Select</h2>
+      <p>Play any duel with <b>${f.name}</b>. Sector victories leave your story choices intact. (${prog.cleared.length} / ${CAMPAIGN.length} sectors conquered)</p>
       <div class="camp-grid">
         ${CAMPAIGN.map((m) => {
           const done = prog.cleared.includes(m.id);
@@ -1867,91 +2103,108 @@
     </div>`);
   }
 
-  function launchCampaignMission(m) {
-    activeMode = { kind: 'campaign', mission: m };
-    const mine = activeDeck();
-    const oppDeck = V.buildDeck(m.opp, m.oppPreset);
+  function launchCampaignMission(m, story) {
+    activeMode = { kind: 'campaign', mission: m, story };
+    const tutorial = !!story?.tutorial;
+    const mine = tutorial ? deckFor('rootbound', 'swarm') : activeDeck();
     startGame({
-      opp: m.opp,
-      biome: m.biome,
-      deck0: mine.cards,
+      myFac: mine.faction,
+      first: tutorial ? HUMAN : undefined,
+      scenario: { id: m.id, tutorial, choices: story?.choices || {},
+        restoreFlight: m.id === 'c6' && !!story && !story.route.records.includes(Story.logs[1]) },
+      opp: m.opp, biome: m.biome,
+      deck0: story?.loan ? mine.cards.concat(Story.logs) : mine.cards,
       pact0: mine.pact,
-      deck1: oppDeck,
-      doctrine0: myDoctrine,
-      doctrine1: m.oppDoctrine,
-      hp1: m.oppHp,
-      bossName: m.bossName,
-      bossArt: m.bossArt,
+      deck1: V.buildDeck(m.opp, m.oppPreset),
+      doctrine0: tutorial ? mine.doctrine : myDoctrine,
+      doctrine1: m.oppDoctrine, hp1: m.oppHp,
+      bossName: m.bossName, bossArt: m.bossArt,
     });
   }
 
   /* ============================================================ Expedition Draft Mode */
+  function inspectDraft(target) {
+    const id = target.closest('[data-draft-card]')?.dataset.draftCard;
+    if (id && $('#draft-detail')) inspectCard(id, {}, $('#draft-detail'));
+  }
+  for (const event of ['mouseover', 'focusin', 'click']) {
+    $('#modal').addEventListener(event, e => inspectDraft(e.target));
+  }
   function showDraftModal() {
-    const run = Decks.getDraft();
-    const f = FACTIONS[myFaction];
-    if (!run) {
-      openModal(`<div class="draft-wrap">
-        <h2>🚀 Expedition Draft</h2>
-        <p>Start with an 18-card core deck for <b>${f.name}</b> (${DOCTRINES[myDoctrine].name}) and battle 5 escalating rivals across Tau Ceti. Before every battle, draft a 3-card supply bundle—including Secret Projects and cross-faction mercenaries!</p>
-        <div class="modal-actions">
-          <button class="btn ghost" data-do="close">Cancel</button>
-          <button class="btn primary" data-do="draft-new">Begin Expedition (${f.art} ${f.name})</button>
-        </div>
-      </div>`);
-      return;
-    }
-
+    if (!g) renderTitle();
+    const run = Decks.getDraft(), f = FACTIONS[myFaction];
+    if (!run) return openModal(`<div class="result">
+      <h2>Expedition Draft</h2>
+      <p>Take an 18-card ${f.name} core (${DOCTRINES[myDoctrine].name}) into five battles. Draft three cards before each. After each win you can also remove or trade a card.</p>
+      <p>Your first defeat or concession gives you a retry with the same deck. A second ends the expedition.</p>
+      <div class="modal-actions"><button class="btn ghost" data-do="close">Cancel</button>
+      <button class="btn primary" data-do="draft-new">Begin expedition</button></div></div>`);
     const rf = FACTIONS[run.fid];
-    if (run.stage >= 5) {
-      openModal(`<div class="result win">
-        <div class="big">🏆</div>
-        <h2>Expedition Complete!</h2>
-        <p>${rf.name} conquered all 5 frontier sectors with a ${run.deck.length}-card drafted army.</p>
-        <div class="modal-actions">
-          <button class="btn ghost" data-do="close">Close</button>
-          <button class="btn primary" data-do="draft-abandon">Start New Expedition</button>
-        </div>
-      </div>`);
-      return;
-    }
-
-    if (run.pendingDraft) {
-      openModal(`<div class="draft-wrap f-${run.fid}">
-        <h2 style="color:var(--fc)">🚀 Expedition Draft · Stage ${run.stage + 1} / 5</h2>
-        <p>Your expedition deck currently holds <b>${run.deck.length} cards</b>. Choose one 3-card supply bundle to add before facing <b>${FACTIONS[run.opps[run.stage]].name}</b>:</p>
-        <div class="draft-packs">
-          ${run.pendingDraft.map((pack, idx) => `
-            <div class="draft-pack" data-dpick="${idx}">
-              <div class="camp-badge">${pack.tag}</div>
-              <strong style="font-size:1.7rem;color:var(--gold)">${pack.title}</strong>
-              <div class="draft-pack-cards">${pack.cards.map((id) => cardHTML(CARDS[id])).join('')}</div>
-              <button class="btn primary small">Draft Bundle</button>
-            </div>`).join('')}
-        </div>
-        <div class="modal-actions">
-          <button class="btn ghost" data-do="close">Back</button>
-          <button class="btn ghost" data-do="draft-abandon">Abandon Run</button>
-        </div>
-      </div>`);
-      return;
-    }
-
+    if (run.stage >= 5) return openModal(`<div class="result win">
+      <h2>Expedition complete</h2><p>${rf.name} conquered all five sectors with ${run.deck.length} cards.</p>
+      <div class="modal-actions"><button class="btn ghost" data-do="close">Back</button>
+      <button class="btn primary" data-do="draft-abandon">New expedition</button></div></div>`);
     const opp = FACTIONS[run.opps[run.stage]];
     const biome = BIOMES[run.biomes[run.stage]];
-    openModal(`<div class="draft-wrap f-${run.fid}">
-      <h2 style="color:var(--fc)">🚀 Expedition Ready · Battle ${run.stage + 1} / 5</h2>
-      <p><b>${rf.art} ${rf.name}</b> (${run.deck.length} cards · ${DOCTRINES[run.doctrine].name}) vs <b>${opp.art} ${opp.name}</b> on <b>${biome.icon} ${biome.name}</b>.</p>
+    const counts = Decks.countsFromList(run.deck);
+    const { curve, units, orders, sites, projects } = deckStats(run.deck);
+    const picking = !!run.pendingDraft;
+    const first = picking ? run.pendingDraft[0].cards[0] : run.deck[0];
+    const trade = run.upgrade && (counts[run.upgrade] || 0) < Decks.copyLimit(run.upgrade) && CARDS[run.upgrade];
+    const canRefit = run.stage > 0 && run.undo && !run.refit;
+    const packs = picking && run.pendingDraft.map((pack, idx) => `
+      <div class="draft-pack">
+        <div class="camp-badge">${pack.tag}</div>
+        <strong>${pack.title}</strong>
+        <div class="draft-pack-cards">${pack.cards.map(id => cardHTML(CARDS[id], { attrs: `tabindex="0" role="button" data-draft-card="${id}"` })).join('')}</div>
+        <button class="btn primary small" data-dpick="${idx}">Draft Bundle</button>
+      </div>`).join('');
+    const ready = `<div class="ready-deck"><h3>${run.undo ? 'Supplies loaded' : 'Your expedition'}</h3>
+      <p>${run.undo ? run.undo.packs[run.pick].cards.map(id => CARDS[id].name).join(' · ') : 'Your deck is locked for this battle.'}</p>
+      <p>${biome.desc}</p>
+      ${canRefit ? `<h3>Optional refit · choose one card</h3>
+        <select id="refit-card">${run.deck.map((id,i) => `<option value="${i}">${CARDS[id].name} · ${CARDS[id].cost} E</option>`).join('')}</select>
+        <button class="btn small" data-refit="remove">Remove</button>
+        ${trade ? `<p>Trade a cheaper card for a late-game unit.</p><button class="btn small" data-refit="upgrade">Trade for ${trade.name} · ${trade.cost} E</button>` : ''}` : ''}
+      ${run.refit ? `<p>${CARDS[run.refit.id].name} ${run.refit.upgrade ? 'traded for ' + CARDS[run.upgrade].name : 'removed'}.</p>` : ''}
       <div class="modal-actions">
-        <button class="btn ghost" data-do="draft-abandon">Abandon Run</button>
-        <button class="btn ghost" data-do="close">Back</button>
+        ${run.undo ? '<button class="btn ghost small" data-undo>Undo pick & refit</button>' : ''}
         <button class="btn primary" data-do="draft-fight">Launch Battle ${run.stage + 1}</button>
+      </div></div>`;
+    openModal(`<div class="draft-wrap f-${run.fid}">
+      <h2>Expedition ${run.stage + 1} / 5 · ${picking ? 'Choose supplies' : 'Ready to deploy'}</h2>
+      <p>${rf.name} vs <b>${opp.name}</b> · ${biome.name} · ${run.losses ? 'No retries left' : 'One retry available'}</p>
+      <div class="draft-layout">
+        <div class="draft-list">
+          <strong>${run.deck.length} cards</strong>
+          <div class="curve">${curve}</div>
+          <p>${units} units · ${orders} orders<br>${sites + projects} locations (${projects} projects)</p>
+          <div>${Object.keys(counts).sort(byCost).map(id => `<button data-draft-card="${id}">${CARDS[id].cost} · ${CARDS[id].name} ×${counts[id]}</button>`).join('')}</div>
+        </div>
+        ${picking ? `<div class="draft-packs">${packs}</div>` : ready}
+        <div class="inspector" id="draft-detail"></div>
       </div>
+      <div class="modal-actions"><button class="btn ghost small" data-do="close">Back</button>
+        <button class="btn ghost small" data-do="draft-abandon">Abandon run</button></div>
     </div>`);
+    inspectCard(first, {}, $('#draft-detail'));
+    if (canRefit && trade) {
+      const select = $('#refit-card');
+      select.onchange = () => {
+        const id = run.deck[+select.value];
+        inspectCard(id, {}, $('#draft-detail'));
+        $('[data-refit="upgrade"]').disabled = CARDS[id].cost >= trade.cost;
+      };
+      select.onchange();
+    }
   }
 
   function launchDraftBattle() {
     const run = Decks.getDraft();
     if (!run) return;
+    if (run.pendingDraft || run.stage >= 5) return;
+    delete run.undo;
+    Decks.saveDraft(run);
     activeMode = { kind: 'draft', stage: run.stage };
     const oppFid = run.opps[run.stage];
     const oppPresets = Object.keys(FACTIONS[oppFid].presets);
@@ -1969,7 +2222,7 @@
   }
 
   function startCurrentModeAgain() {
-    if (activeMode.kind === 'campaign' && activeMode.mission) return launchCampaignMission(activeMode.mission);
+    if (activeMode.kind === 'campaign' && activeMode.mission) return launchCampaignMission(activeMode.mission, activeMode.story);
     if (activeMode.kind === 'draft') return launchDraftBattle();
     startGame();
   }
@@ -1993,27 +2246,23 @@
       <button class="btn primary" data-do="rematch">Play again</button>`;
 
     if (activeMode.kind === 'campaign' && activeMode.mission && win) {
-      Decks.markMissionCleared(activeMode.mission.id);
-      text = activeMode.mission.victory;
-      const nextIdx = CAMPAIGN.findIndex((x) => x.id === activeMode.mission.id) + 1;
+      const { mission, story } = activeMode;
+      Decks.markMissionCleared(mission.id);
+      if (story) Decks.saveStory(Story.advance(story.route, g));
+      text = story ? Story.victory(g) : mission.victory;
+      const next = story && mission.num < CAMPAIGN.length;
       actions = `<button class="btn ghost" data-do="title">Title screen</button>
-        ${CAMPAIGN[nextIdx] ? '<button class="btn primary" data-do="next-camp">Next Sector →</button>' : '<button class="btn primary" data-do="title">Campaign Complete!</button>'}`;
+        <button class="btn primary" data-do="${story ? 'brief' : 'sectors'}">${story ? next ? 'Next briefing →' : 'Last transmission' : 'Sector Select'}</button>`;
     } else if (activeMode.kind === 'draft') {
       const run = Decks.getDraft();
       if (run) {
-        if (win) {
-          run.wins++;
-          run.stage++;
-          if (run.stage < 5) run.pendingDraft = Decks.rollDraftOptions(run.fid, run.deck, run.stage);
-          Decks.saveDraft(run);
-          actions = `<button class="btn ghost" data-do="title">Title screen</button>
-            <button class="btn primary" data-do="draft-continue">${run.stage < 5 ? 'Draft Next Bundle →' : 'Finish Expedition!'}</button>`;
-        } else {
-          Decks.clearDraft();
-          text = `Your Expedition fell on Battle ${run.stage + 1} of 5. The frontier claims another convoy.`;
-          actions = `<button class="btn ghost" data-do="title">Title screen</button>
-            <button class="btn primary" data-do="draft-continue">New Expedition</button>`;
-        }
+        const result = Decks.draftResult(run, win);
+        Decks.saveDraft(result);
+        if (!win) text = result ? 'Your convoy regroups. You have used your one retry. The next defeat or concession ends the expedition.' :
+          `Your expedition ended at battle ${run.stage + 1} of 5. The frontier claims another convoy.`;
+        const label = win ? (run.stage < 5 ? 'Draft next bundle →' : 'Finish expedition') : result ? 'Retry battle' : 'New expedition';
+        actions = `<button class="btn ghost" data-do="title">Title screen</button>
+          <button class="btn primary" data-do="draft-continue">${label}</button>`;
       }
     }
 
@@ -2028,24 +2277,25 @@
 
   /* ============================================================ title screen */
   function renderTitle() {
-    $('#faction-list').innerHTML = Object.values(FACTIONS).map((f) => {
-      const lid = 'leader_' + f.id;
-      const lArt = hasArt(lid);
-      return `
-      <div class="faction f-${f.id} ${f.id === myFaction ? 'chosen' : ''}" data-faction="${f.id}">
-        <div class="f-glyph ${lArt ? 'has-art' : ''}">${lArt ? artImg(lid) : f.art}</div>
-        <div class="f-name">${f.name}</div>
-        <div class="f-leader">${f.leader}</div>
-        <div class="f-motto">“${f.motto}”</div>
-        <div class="f-style">${f.style}</div>
-        <div class="f-power"><span>${f.power.art} ${f.power.name} (${f.power.cost})</span>${f.power.text}</div>
-        <button class="btn ghost small f-deck" data-deck="${f.id}">View deck</button>
-      </div>`;
-    }).join('');
-
+    const route = Decks.story();
+    const next = route && CAMPAIGN[route.next];
+    $('#btn-story').textContent = next ? 'Continue story' : route ? 'Story complete' : 'First Landing';
+    $('#route-summary').textContent = next ? `Sector ${next.num} / 7 · ${next.title}` :
+      route ? 'Read the last transmission or begin another journey.' : 'Who changed the ship’s course? Recover three Black Box logs across seven sectors.';
+    $('#faction-list').innerHTML = Object.values(FACTIONS).map(f => `
+      <button class="commander f-${f.id}" data-faction="${f.id}" aria-label="${f.name}" title="${f.name}" aria-pressed="${f.id === myFaction}">${artImg('leader_' + f.id)}</button>`).join('');
     const f = FACTIONS[myFaction];
     const curDeck = activeDeck();
-    if (curDeck.pick !== myPreset) pickDeck(curDeck.pick); // the saved deck was deleted or is no longer playable
+    if (curDeck.pick !== myPreset) pickDeck(curDeck.pick);
+    $('#faction-detail').innerHTML = `<div class="f-${f.id}">
+      <span class="eyebrow">${f.leader}</span>
+      <h2>${f.name}</h2>
+      <i>“${f.motto}”</i>
+      <p>${f.style}</p>
+      <div><b>${f.power.name} · ${f.power.cost} Energy</b> &nbsp; ${f.power.text}</div>
+      <div class="loadout"><button class="btn ghost small" data-deck="${f.id}">${esc(curDeck.name)} ↗</button>
+        ${DOCTRINES[myDoctrine].name} · ${myDiff}${curDeck.cards.includes('voice_of_tau_ceti') ? ' · Win at 22 Research with The Voice active' : ''}</div>
+    </div>`;
     const deckOpts = Object.keys(f.presets).map((pk) => ({ id: pk, name: esc(f.presets[pk].name) + (f.presets[pk].pact ? ' +' + FACTIONS[f.presets[pk].pact].art : ''), tip: f.presets[pk].desc }))
       .concat(Decks.playableFor(myFaction).map((d) => ({
         id: 'deck:' + d.id,
@@ -2086,14 +2336,15 @@
       <span><b>${biome.icon} ${biome.name}:</b> ${biome.desc}</span>${decree.id !== 'none' ? `<span><b>${decree.icon} ${decree.name}:</b> ${decree.desc}</span>` : ''}`;
 
     const campProg = Decks.getCampaignProgress();
-    $('#btn-campaign').textContent = `Planetary Conquest (${campProg.cleared.length}/${CAMPAIGN.length})`;
+    $('#btn-campaign').textContent = `Sector Select · ${campProg.cleared.length}/${CAMPAIGN.length}`;
     const activeDraft = Decks.getDraft();
-    $('#btn-draft').textContent = activeDraft ? `Continue Expedition (${activeDraft.stage + 1}/5)` : 'Expedition Draft';
+    $('#btn-draft').textContent = activeDraft && activeDraft.stage >= 5 ? 'Expedition complete' : activeDraft ? `Continue Expedition (${activeDraft.stage + 1}/5)` : 'Expedition Draft';
   }
 
   function showTitle() {
     g = null;
     mull = null;
+    discardSel = null;
     activeMode = { kind: 'skirmish' };
     $('#screen-game').classList.add('hidden');
     $('#screen-title').classList.remove('hidden');
@@ -2124,6 +2375,13 @@
     if (dif) { SFX.click(); myDiff = dif.dataset.diff; return renderTitle(); }
   });
 
+  $('#btn-story').addEventListener('click', () => { SFX.click(); showStory(); });
+  $('#btn-setup').addEventListener('click', () => {
+    const panel = $('#custom-setup');
+    const hidden = panel.classList.toggle('hidden');
+    $('#btn-setup').setAttribute('aria-expanded', String(!hidden));
+    if (!hidden) panel.scrollIntoView({ block: 'nearest' });
+  });
   $('#btn-builder').addEventListener('click', () => { SFX.click(); openBuilder(); });
   $('#btn-campaign').addEventListener('click', () => { SFX.click(); showCampaignModal(); });
   $('#btn-draft').addEventListener('click', () => { SFX.click(); showDraftModal(); });
@@ -2132,11 +2390,13 @@
   $('#btn-help2').addEventListener('click', () => { SFX.click(); showHelp(); });
   $('#btn-mute').addEventListener('click', () => { SFX.toggle(); renderMid(); });
   $('#btn-quit').addEventListener('click', () => {
+    if (busy || !g || g.over) return;
+    const draft = activeMode.kind === 'draft';
     openModal(`<div class="result"><h2 style="font-size:3.4rem">Abandon the colony?</h2>
-      <p>This duel will be lost.</p>
+      <p>${draft ? Decks.getDraft()?.losses ? 'Conceding will end this expedition.' : 'Conceding uses your only expedition retry.' : 'This duel will be lost.'}</p>
       <div class="modal-actions">
         <button class="btn ghost" data-do="close">Keep fighting</button>
-        <button class="btn primary" data-do="title">Concede</button>
+        <button class="btn primary" data-do="${draft ? 'draft-concede' : 'title'}">Concede</button>
       </div></div>`);
   });
 
@@ -2173,6 +2433,7 @@
       hp1: o.hp1,
       bossName: o.bossName,
       bossArt: o.bossArt,
+      scenario: o.scenario,
       mulligan: true,
     });
     sel = null;
@@ -2185,8 +2446,8 @@
     if (Music) Music.setContext(o.bossName ? 'title' : p0Fac);
     const decInfo = DECREES[decree];
     logLine(`${FACTIONS[p0Fac].name} versus ${o.bossName || FACTIONS[opp].name} on ${BIOMES[biome].name}${decInfo && decInfo.id !== 'none' ? ` · Council Decree: ${decInfo.name}` : ''}.`, 'sys');
-    if (g.active === BOT) logLine(`The enemy moves first, with ${E.FIRST_HP} extra Integrity. You start with two extra cards and an Energy Cell.`, 'sys');
-    else logLine(`You move first, with ${E.FIRST_HP} extra Integrity. The enemy starts with two extra cards and an Energy Cell.`, 'sys');
+    logLine(dealSummary(), 'sys');
+    if (g.scenario) logLine(Story.chapters[activeMode.mission.num - 1].aim, 'gold');
 
     busy = true;
     if (o.auto) {
@@ -2196,6 +2457,11 @@
       g.humanPid = HUMAN;
       return beginFirstTurn();
     }
+    if (g.scenario?.tutorial) {
+      E.mulligan(g, HUMAN, []);
+      E.mulligan(g, BOT, []);
+      return beginFirstTurn();
+    }
     mull = new Set();
     render();
     showMulligan();
@@ -2203,6 +2469,10 @@
 
   /* ============================================================ opening mulligan */
   let mull = null; // while the opening-hand choice is open: the uids of the hand cards marked to swap
+  function dealSummary() {
+    const [you, foe] = g.players;
+    return `${g.active === HUMAN ? 'You move' : 'The enemy moves'} first. You start with ${you.hp} Integrity and ${you.hand.length} cards, the enemy with ${foe.hp} Integrity and ${foe.hand.length} cards.${you.hand.some(h => h.id === 'cell') ? ' Energy Cells are included.' : ''}`;
+  }
   function showMulligan() {
     const p = g.players[HUMAN];
     const cards = p.hand.map((hc) => {
@@ -2214,7 +2484,7 @@
     const n = mull.size;
     openModal(`<div class="mull f-${p.faction}">
       <h2>Opening Hand</h2>
-      <p class="dz-sub">${g.active === HUMAN ? `You move first, so your colony starts with ${E.FIRST_HP} extra Integrity.` : 'The enemy moves first, so you start with two extra cards and an Energy Cell.'}
+      <p class="dz-sub">${dealSummary()}
         Click any cards you would rather swap for new ones from your deck. You get one swap, before the first turn.</p>
       <div class="mull-row">${cards}</div>
       <div class="modal-actions"><button class="btn primary" data-mullgo="1">${n ? `Swap ${n} card${n > 1 ? 's' : ''}` : 'Keep this hand'}</button></div>

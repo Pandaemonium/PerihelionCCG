@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Exo+2:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@500;700&family=Rajdhani:wght@500;600;700&display=swap">
   <link rel="stylesheet" href="css/style.css?v=5">
   <link rel="stylesheet" href="css/planet.css?v=2">
+  <link rel="stylesheet" href="css/echoes.css">
 </head>
 <body>
   <div id="stars"></div>
@@ -25,14 +26,30 @@
       </p>
     </header>
 
-    <div id="faction-list" class="faction-list"></div>
-
-    <div class="setup-panel">
+    <div class="landing">
+      <div class="story-cover">
+        <span class="eyebrow">Story campaign</span>
+        <h2>Echoes of the Perihelion</h2>
+        <p id="route-summary"></p>
+        <div class="cover-actions">
+          <button id="btn-story" class="btn primary">First Landing</button>
+          <button id="btn-campaign" class="btn ghost">Sector Select</button>
+        </div>
+      </div>
+      <div class="command">
+        <div id="faction-list"></div>
+        <div id="faction-detail"></div>
+        <div class="cover-actions">
+          <button id="btn-start" class="btn mode-btn">Quick Skirmish</button>
+          <button id="btn-setup" class="btn ghost" aria-expanded="false" aria-controls="custom-setup">Customize</button>
+        </div>
+      </div>
+    </div>
+    <div id="custom-setup" class="setup-panel hidden">
       <div class="setup-row">
         <div class="setup-group">
           <span class="label">Deck</span>
           <div id="deck-chips" class="chips"></div>
-          <button id="btn-builder" class="btn ghost small">Deckbuilder</button>
         </div>
         <div class="setup-group">
           <span class="label">Doctrine</span>
@@ -62,10 +79,9 @@
 
     <div class="title-buttons">
       <button id="btn-help" class="btn ghost">How to play</button>
-      <button id="btn-campaign" class="btn mode-btn">Planetary Conquest</button>
+      <button id="btn-builder" class="btn ghost">Deckbuilder</button>
       <button id="btn-draft" class="btn mode-btn">Expedition Draft</button>
-      <button id="btn-planet" class="btn mode-btn">Planet Mode</button>
-      <button id="btn-start" class="btn primary">Begin Planetfall</button>
+      <button id="btn-planet" class="btn ghost">Planet Mode · Lab</button>
     </div>
   </section>
 
@@ -123,6 +139,7 @@
       <div id="inspector" class="inspector">
         <div class="insp-empty">Hover a card, unit, location, or lane terrain to inspect it.</div>
       </div>
+      <div id="objective" class="hidden" aria-live="polite"></div>
       <div class="log-wrap">
         <div class="side-title">Colony Log</div>
         <div id="log" class="log"></div>
@@ -194,6 +211,7 @@
   <script src="js/ai.js"></script>
   <script src="js/decks.js"></script>
   <script src="js/audio.js"></script>
+  <script src="js/story.js"></script>
   <script src="js/ui.js"></script>
   <script src="js/planet_cards.js"></script>
   <script src="js/planet.js"></script>

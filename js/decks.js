@@ -235,6 +235,9 @@
   };
 
   /* ------------------------------------------------------------ campaign progress */
+  const STORY_KEY = 'tauceti_echoes_v1';
+  Decks.story = () => loadJSON(STORY_KEY, null);
+  Decks.saveStory = (route) => saveJSON(STORY_KEY, route);
   Decks.getCampaignProgress = () => loadJSON(CAMPAIGN_KEY, { cleared: [] });
   Decks.markMissionCleared = function (missionId) {
     const p = Decks.getCampaignProgress();
@@ -299,6 +302,22 @@
       return !c.token && !c.project && c.faction !== 'neutral' && c.faction !== fid && avail(id);
     });
 
+    if (!stage) {
+      // Each first pick includes both a payoff and the cards that enable it.
+      return [
+        { title: 'Over the canopy', tag: 'Air support', cards: ['storm_skiff', 'orbital_tether', 'corsair_interceptor'] },
+        { title: 'Recovered memories', tag: 'Black Box', cards: ['blackbox_medical', 'blackbox_flight', 'blackbox_gunnery'] },
+        { title: 'Company town', tag: 'Location engine', cards: ['venture_agent', 'hab_dome', 'colony_pod'] },
+      ];
+    }
+    // Alternate focused offers and open cross-faction picks between battles.
+    const supplies = [
+      { title: 'Second sortie', tag: 'Repeat Deploy', cards: ['evac_shuttle', 'survey_drone', 'field_medic'] },
+      { title: 'Field trials', tag: 'Design Workshop', cards: ['salvage_blueprint', 'design_workshop', 'proving_ground'] },
+      { title: 'Wrecking crew', tag: 'Raid locations', cards: ['salvage_boss', 'limpet_charge', 'rootquake'] },
+      { title: 'Moving ground', tag: 'Terrain', cards: ['grav_pull_winch', 'tectonic_shaper', 'colony_former'] },
+    ].filter(pack => pack.cards.every(avail) && !pack.cards.every(id => counts[id]));
+    const special = stage % 2 && supplies.length ? pickN(supplies, 1)[0] : null;
     const bundles = [
       {
         title: `${f.name.replace(/^The /, '')} Reinforcements`,
@@ -312,13 +331,60 @@
           ? pickN(projPool, 1).concat(pickN(neuPool.concat(facPool), 2))
           : pickN(neuPool, 2).concat(pickN(facPool, 1)),
       },
-      {
+      special || {
         title: 'Smuggled Mercenaries',
         tag: 'Cross-Faction',
         cards: pickN(foreignPool, 2).concat(pickN(facPool.concat(neuPool), 1)),
       },
     ];
     return bundles;
+  };
+
+  Decks.pickBundle = function (run, index) {
+    if (!run.pendingDraft || !run.pendingDraft[index]) return false;
+    run.pick = index;
+    run.undo = { deck: run.deck.slice(), packs: run.pendingDraft };
+    run.deck.push(...run.pendingDraft[index].cards);
+    run.pendingDraft = null;
+    return true;
+  };
+  Decks.undoBundle = function (run) {
+    if (!run.undo) return false;
+    run.deck = run.undo.deck;
+    run.pendingDraft = run.undo.packs;
+    delete run.pick;
+    delete run.undo;
+    delete run.refit;
+    return true;
+  };
+  // One optional change between battles. Trading a card grants a guaranteed higher-cost unit.
+  Decks.refit = function (run, index, upgrade) {
+    if (!run.undo || !run.stage || run.refit || !run.deck[index]) return false;
+    const id = run.deck[index];
+    if (upgrade) {
+      if (!run.upgrade || CARDS[id].cost >= CARDS[run.upgrade].cost ||
+          run.deck.filter(x => x === run.upgrade).length >= Decks.copyLimit(run.upgrade)) return false;
+      run.deck[index] = run.upgrade;
+    } else run.deck.splice(index, 1);
+    run.refit = { id, upgrade };
+    return true;
+  };
+  Decks.draftResult = function (run, win) {
+    delete run.undo;
+    delete run.refit;
+    if (!win) {
+      run.losses = (run.losses || 0) + 1;
+      return run.losses > 1 ? null : run;
+    }
+    run.wins++;
+    run.stage++;
+    if (run.stage < 5) {
+      run.pendingDraft = Decks.rollDraftOptions(run.fid, run.deck, run.stage);
+      const pool = FACTIONS[run.fid].cards.concat(V.NEUTRAL_CARDS).filter(id =>
+        CARDS[id].type === 'unit' && CARDS[id].cost >= 5 && !run.deck.includes(id));
+      run.upgrade = pickN(pool, 1)[0];
+    }
+    return run;
   };
 
   V.Decks = Decks;

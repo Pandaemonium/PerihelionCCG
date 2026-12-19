@@ -230,14 +230,14 @@
       id: 'c5', num: 5, title: 'The Flank at Redline', region: 'Twin Ridges',
       opp: 'redline', oppPreset: 'maneuver', oppDoctrine: 'power', biome: 'tau_ceti',
       oppHp: 32,
-      brief: 'Colonel Soren Kade’s veterans dominate the High Ridges with Mobile flankers and precision artillery. Deny them Monoliths and punish isolated units.',
+      brief: 'Colonel Soren Kade’s veterans dominate the High Ridges with Mobile flankers and precision artillery. Hold a ridge to recover the Gunnery Log.',
       victory: 'Colonel Kade salutes from the burning Command Center. The ridge line belongs to your banners.',
     },
     {
       id: 'c6', num: 6, title: 'The Open Datalinks', region: 'Lumen Spire',
       opp: 'synod', oppPreset: 'transcend', oppDoctrine: 'knowledge', biome: 'debris',
       oppHp: 32,
-      brief: 'Academician Thessaly Vane is racing toward The Voice of Planet and 22 Research. Shut down her Network Nodes and raze her Secret Projects before she achieves Transcendence.',
+      brief: 'Academician Thessaly Vane is racing toward The Voice of Planet and 22 Research. Disable Oracle Engine and raze the Project before she achieves Transcendence.',
       victory: 'The Spire’s relays cool. Inside the memory cores lies something older than humanity.',
     },
     {
@@ -246,7 +246,7 @@
       oppHp: 35,
       bossName: 'The Planetmind', bossArt: '🧠',
       bossFlavor: 'The world beneath the spores has learned to speak with human voices.',
-      brief: 'Planet’s neural web has awakened inside the Monsoon Jungle. Psi-born Mind Worms and surging Xenofungus ignore Armor and Shields alike. End the bloom — or transcend it.',
+      brief: 'Planet’s neural web has awakened inside the Monsoon Jungle. Psi-born Mind Worms and surging Xenofungus ignore Armor and Shields alike. Defend lanes 2 and 6 when cycle 5 begins.',
       victory: 'Silence settles over the fungal sea. Planet no longer fights your colony; it listens. Tau Ceti is yours.',
     },
   ];

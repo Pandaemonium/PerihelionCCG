@@ -83,6 +83,11 @@
   E.doctrine = (g, pid) => docRules(g.players[pid].doctrine);
   E.milestones = (g, pid) => { const d = E.doctrine(g, pid).milestones || 0; return d ? E.MILESTONES.map((m) => m + d) : E.MILESTONES; };
   E.maxHand = (g, pid) => E.MAX_HAND + (E.doctrine(g, pid).hand || 0);
+  /**
+   * How many cards this player must discard (E.resolveDiscard) before doing anything else. Only the seat a person
+   * plays can owe any: every other seat, and every clone, discards the moment it is over the limit (see fitHand).
+   */
+  E.discardDue = (g, pid) => (g.silent || g.humanPid !== pid ? 0 : Math.max(0, g.players[pid].hand.length - E.maxHand(g, pid)));
 
   E.find = function (g, uid) {
     for (const p of g.players) {
@@ -197,8 +202,8 @@
   E.emptyLanes = (g, pid) => lanesWhere((i) => !E.unitAt(g, pid, i));
   E.emptyPlots = (g, pid) => lanesWhere((i) => !E.siteAt(g, pid, i));
 
-  E.nearestEmpty = function (g, pid, lane) {
-    for (let d = 0; d < E.LANES; d++) {
+  E.nearestEmpty = function (g, pid, lane, excludeOrigin) {
+    for (let d = excludeOrigin ? 1 : 0; d < E.LANES; d++) {
       const opts = [lane - d, lane + d].filter((x, i, a) => x >= 0 && x < E.LANES && a.indexOf(x) === i && !E.unitAt(g, pid, x));
       if (opts.length) return opts.sort((a, b) => Math.abs(a - E.CENTER) - Math.abs(b - E.CENTER) || a - b)[0];
     }
@@ -361,6 +366,7 @@
     E.draw(g, a, E.START_CARDS + extra(a));
     E.draw(g, 1 - a, E.START_CARDS + E.SECOND_EXTRA_CARDS + extra(1 - a));
     for (let i = 0; i < E.SECOND_CELLS; i++) E.addToHand(g, 1 - a, 'cell');
+    if (opts.scenario) V.Story.setup(g, copy(opts.scenario));
     g.events = [];
     // With opts.mulligan the game waits here: each player calls E.mulligan once, and the first turn starts
     // after the second of them. Without it the game starts at once, which is what the unit tests want.
@@ -429,6 +435,35 @@
   };
 
   /* ------------------------------------------------------------ primitive effects */
+  // Direct hit only. Death triggers and follow-up effects resolve after the exchange.
+  function siteDamage(g, site, n, psi) {
+    if (psi || n <= 0) return n;
+    const armor = siteSum(g, site.owner, 'siteArmor') + (E.terrainAt(g, site.lane) === 'wreck' ? 1 : 0);
+    return Math.max(1, n - armor);
+  }
+  const noReturn = (g, u) => E.hasKw(g, u, 'artillery') || !!CARDS[u.id].ambush;
+  const blocked = (u, n, psi) => !!(n > 0 && !psi && u.kw.shield);
+  const absorbed = (p, n, psi) => psi ? 0 : Math.min(p.armor, n);
+  E.previewAttack = function (g, a, target) {
+    const attack = E.effectiveAtk(g, a, target);
+    const psi = E.hasKw(g, a, 'psi');
+    if (target.k === 'l') {
+      const armor = absorbed(g.players[target.pid], attack, psi);
+      return { dealt: attack - armor, armor, psi, lethal: attack - armor >= g.players[target.pid].hp };
+    }
+    if (target.k === 's') {
+      const site = E.findSite(g, target.uid).site;
+      const dealt = siteDamage(g, site, attack, psi);
+      return { dealt, armor: attack - dealt, lethal: dealt >= site.hp, psi };
+    }
+    const d = E.find(g, target.uid).unit;
+    const counter = noReturn(g, a) ? 0 : E.effectiveAtk(g, d, unitRef(a), false);
+    const counterPsi = E.hasKw(g, d, 'psi');
+    const shield = blocked(d, attack, psi), ownShield = blocked(a, counter, counterPsi);
+    const dealt = shield ? 0 : attack, taken = ownShield ? 0 : counter;
+    return { dealt, taken, psi, counterPsi, shield, ownShield, lethal: dealt >= d.hp, dies: taken >= a.hp };
+  };
+
   E.damage = function (g, ref, n, src, opts) {
     if (n <= 0 || !ref) return 0;
     opts = opts || {};
@@ -445,19 +480,14 @@
 
     if (ref.k === 'l') {
       const p = g.players[ref.pid];
-      let rem = n;
-      if (!psi && p.armor > 0) { const a = Math.min(p.armor, rem); p.armor -= a; rem -= a; }
-      p.hp -= rem;
+      const armor = absorbed(p, n, psi);
+      p.armor -= armor;
+      p.hp -= n - armor;
       ev(g, { t: 'dmg', ref, n, psi });
     } else if (ref.k === 's') {
       const f = E.findSite(g, ref.uid);
       if (!f || !alive(f.site)) return 0;
-      let dealt = n;
-      if (!psi) {
-        let arm = siteSum(g, f.pid, 'siteArmor');
-        if (g.lanes[f.site.lane] && g.lanes[f.site.lane].terrain === 'wreck') arm += 1;
-        if (arm > 0) dealt = Math.max(1, dealt - arm);
-      }
+      const dealt = siteDamage(g, f.site, n, psi);
       f.site.hp -= dealt;
       ev(g, { t: 'dmg', ref, n: dealt, psi });
       n = dealt;
@@ -465,7 +495,7 @@
       const f = E.find(g, ref.uid);
       if (!f || !alive(f.unit)) return 0;
       const u = f.unit;
-      if (!psi && u.kw.shield) { u.kw.shield = false; ev(g, { t: 'block', ref, id: u.id, pid: f.pid }); return 0; } // pid = the shielded unit's owner
+      if (blocked(u, n, psi)) { u.kw.shield = false; ev(g, { t: 'block', ref, id: u.id, pid: f.pid }); return 0; } // pid = the shielded unit's owner
       u.hp -= n;
       ev(g, { t: 'dmg', ref, n, psi });
       if (alive(u) && CARDS[u.id].onHurt) CARDS[u.id].onHurt(g, { pid: f.pid, self: u, n });
@@ -507,8 +537,8 @@
 
   /**
    * Return a unit to its owner's hand as a fresh card (costMod changes what it costs there). It is not destroyed:
-   * no Last Stand, and it does not count as lost. A token simply leaves play, and so does a card that finds the
-   * hand full. Returns the new hand card, or null.
+   * no Last Stand, and it does not count as lost. A token simply leaves play. If the hand is now over its limit the
+   * owner discards down to it (see fitHand). Returns the new hand card, or null if there is none in the hand.
    */
   E.bounce = function (g, ref, costMod) {
     const f = ref && ref.k === 'u' ? E.find(g, ref.uid) : null;
@@ -516,16 +546,15 @@
     const u = f.unit, p = g.players[f.pid];
     p.board.splice(f.idx, 1);
     ev(g, { t: 'bounce', ref, id: u.id, pid: f.pid });
+    if (f.pid === 0 && g.scenario?.witness === u.uid && g.turn < 5) V.Story.rescue(g, ev);
     let hc = null;
     if (!CARDS[u.id].token) {
-      if (p.hand.length >= E.maxHand(g, f.pid)) ev(g, { t: 'burn', pid: f.pid, id: u.id });
-      else {
-        hc = { uid: g.nextUid++, id: u.id, cost: Math.max(0, CARDS[u.id].cost + (costMod || 0)) };
-        p.hand.push(hc);
-      }
+      hc = { uid: g.nextUid++, id: u.id, cost: Math.max(0, CARDS[u.id].cost + (costMod || 0)) };
+      p.hand.push(hc);
+      fitHand(g, f.pid);
     }
     fire(g, f.pid, 'onAllyBounce', { id: u.id });
-    return hc;
+    return hc && p.hand.includes(hc) ? hc : null;
   };
 
   /**
@@ -598,7 +627,8 @@
   E.claimPod = function (g, pid, u) {
     if (!u || !alive(u) || !g.lanes[u.lane] || !g.lanes[u.lane].pod) return;
     g.lanes[u.lane].pod = false;
-    const roll = E.rand(g, 5);
+    const roll = g.scenario && g.scenario.tutorial && u.lane === 2 && g.turn === 1 ? 1 : E.rand(g, 5);
+    if (g.scenario) V.Story.claim(g, pid, u.lane, ev);
     const names = ['cells', 'research', 'medkit', 'upgrade', 'worm'];
     const outcome = names[roll];
     ev(g, { t: 'pod_claim', pid, lane: u.lane, outcome });
@@ -723,7 +753,7 @@
   E.isArchivable = (d) => !!(d && (d.project || d.archive));
 
   E.canArchive = function (g, pid, hc) {
-    if (g.over || g.mulligan || g.forecast || g.active !== pid || !hc) return false;
+    if (g.over || g.mulligan || g.forecast || g.active !== pid || !hc || E.discardDue(g, pid)) return false;
     const p = g.players[pid];
     return E.isArchivable(CARDS[hc.id]) && p.energy >= E.ARCHIVE_COST && p.deck.length > 0;
   };
@@ -805,7 +835,7 @@
 
   /**
    * Draw one card from the deck that passes `test(cardDef)`, chosen at random among those that do.
-   * Returns the card id, or null if the deck holds none (or the hand is full, in which case the card is burned).
+   * Returns the card id, or null if the deck holds none.
    */
   E.tutor = function (g, pid, test) {
     const p = g.players[pid];
@@ -813,27 +843,27 @@
     p.deck.forEach((id, i) => { if (test(CARDS[id])) at.push(i); });
     if (!at.length) return null;
     const id = p.deck.splice(E.pick(g, at), 1)[0];
-    if (p.hand.length >= E.maxHand(g, pid)) { ev(g, { t: 'burn', pid, id }); return null; }
     p.hand.push({ uid: g.nextUid++, id, cost: CARDS[id].cost });
     ev(g, { t: 'draw', pid });
+    fitHand(g, pid);
     return id;
   };
 
+  /** Returns the new hand card, or null if the hand was over its limit and this was the card discarded. */
   E.addToHand = function (g, pid, id, costMod) {
     known(id);
     const p = g.players[pid];
-    if (p.hand.length >= E.maxHand(g, pid)) { ev(g, { t: 'burn', pid, id }); return null; }
     const hc = { uid: g.nextUid++, id, cost: Math.max(0, CARDS[id].cost + (costMod || 0)) };
     p.hand.push(hc);
     ev(g, { t: 'gain', pid, id });
-    return hc;
+    fitHand(g, pid);
+    return p.hand.includes(hc) ? hc : null;
   };
 
   E.draw = function (g, pid, n) {
     const p = g.players[pid];
     // while this player's Forecast is open, the draw waits for the pick (see E.forecast)
     if (g.forecast && g.forecast.pid === pid) { g.forecast.owed += n; return; }
-    const cap = E.maxHand(g, pid);
     for (let i = 0; i < n; i++) {
       if (!p.deck.length) {
         p.fatigue++;
@@ -842,10 +872,47 @@
         continue;
       }
       const id = p.deck.pop();
-      if (p.hand.length >= cap) { ev(g, { t: 'burn', pid, id }); continue; }
       p.hand.push({ uid: g.nextUid++, id, cost: CARDS[id].cost });
       ev(g, { t: 'draw', pid });
     }
+    // after the whole draw, so the player sees every card drawn before choosing what to give up
+    fitHand(g, pid);
+  };
+
+  /* ------------------------------------------------------------ the hand limit */
+  /**
+   * A card always reaches the hand. A player left over the limit (E.maxHand) then discards down to it, and chooses
+   * which cards go. The AI, a clone and a headless game choose at once (AI.pickDiscard). The seat a person plays
+   * (`g.humanPid`) keeps the extra cards and can do nothing else until E.resolveDiscard: E.discardDue says how many.
+   * That wait is not stored anywhere: it is simply a hand over the limit, so it cannot go stale. It holds up only
+   * the player who owes the discard. If a person's hand overflows on the enemy's turn (an enemy returns one of
+   * their units to it), the enemy plays on and the choice is made when the person's own turn starts.
+   * A discarded card is gone: it does not go to the fallen, and no card reacts to it.
+   */
+  function fitHand(g, pid) {
+    const p = g.players[pid];
+    const over = p.hand.length - E.maxHand(g, pid);
+    if (over <= 0 || (!g.silent && g.humanPid === pid)) return;
+    let uids = V.AI && V.AI.pickDiscard ? V.AI.pickDiscard(g, pid, over) : null;
+    if (!validDiscard(p, uids, over)) uids = p.hand.slice(-over).map((h) => h.uid); // no AI loaded: the newest cards go
+    discard(g, pid, uids);
+  }
+  const validDiscard = (p, uids, n) => Array.isArray(uids) && uids.length === n && new Set(uids).size === n &&
+    uids.every((uid) => p.hand.some((h) => h.uid === uid));
+  function discard(g, pid, uids) {
+    const p = g.players[pid];
+    uids.forEach((uid) => {
+      const hc = p.hand.splice(p.hand.findIndex((h) => h.uid === uid), 1)[0];
+      ev(g, { t: 'discard', pid, id: hc.id });
+    });
+  }
+
+  /** A person's choice of what to discard: exactly E.discardDue cards of their hand, by uid. False if it is not that. */
+  E.resolveDiscard = function (g, pid, uids) {
+    const due = E.discardDue(g, pid);
+    if (!due || !validDiscard(g.players[pid], uids, due)) return false;
+    discard(g, pid, uids);
+    return true;
   };
 
   E.summon = function (g, pid, id, lane) {
@@ -1030,6 +1097,7 @@
 
     fire(g, g.active, 'turnStart');
     resolve(g);
+    if (!g.over && g.scenario) V.Story.turn(g, ev);
   }
 
   /* ------------------------------------------------------------ targeting */
@@ -1095,7 +1163,7 @@
   };
 
   E.canPlay = function (g, pid, hc) {
-    if (g.over || g.mulligan || g.forecast || g.active !== pid) return false;
+    if (g.over || g.mulligan || g.forecast || g.active !== pid || E.discardDue(g, pid)) return false;
     const p = g.players[pid];
     const d = CARDS[hc.id];
     if (E.cost(g, pid, hc) > p.energy) return false;
@@ -1119,7 +1187,7 @@
 
   E.canAttack = function (g, u) {
     // an immobile unit (a Barricade) never attacks, whatever Attack it has been given; it still strikes back when hit
-    return !g.over && !g.mulligan && !g.forecast && g.active === u.owner && !u.immobile && !(u.jammed > 0) && E.effectiveAtk(g, u, null) > 0 && u.ready && !u.attacked && alive(u);
+    return !g.over && !g.mulligan && !g.forecast && g.active === u.owner && !E.discardDue(g, u.owner) && !u.immobile && !(u.jammed > 0) && E.effectiveAtk(g, u, null) > 0 && u.ready && !u.attacked && alive(u);
   };
 
   E.attackTargets = function (g, u) {
@@ -1150,7 +1218,7 @@
   };
 
   E.canMove = function (g, u) {
-    if (g.over || g.mulligan || g.forecast || g.active !== u.owner || u.immobile || u.jammed > 0 || !u.ready || u.moved || !alive(u)) return false;
+    if (g.over || g.mulligan || g.forecast || g.active !== u.owner || E.discardDue(g, u.owner) || u.immobile || u.jammed > 0 || !u.ready || u.moved || !alive(u)) return false;
     if (u.summonedTurn === g.turn) return false;
     return !u.attacked || E.hasKw(g, u, 'mobile');
   };
@@ -1161,7 +1229,7 @@
   };
 
   E.canUsePower = function (g, pid) {
-    if (g.over || g.mulligan || g.forecast || g.active !== pid) return false;
+    if (g.over || g.mulligan || g.forecast || g.active !== pid || E.discardDue(g, pid)) return false;
     const p = g.players[pid];
     const pw = FACTIONS[p.faction].power;
     if (p.noPower) return false; // test hook: lets the balance tool price a leader power
@@ -1292,7 +1360,7 @@
     const a = f.unit;
     if (!E.attackTargets(g, a).some((t) => sameRef(t, target))) return false;
     const mobile = E.hasKw(g, a, 'mobile');
-    const artillery = E.hasKw(g, a, 'artillery');
+    const safeAttack = noReturn(g, a);
     a.attacked = true;
     if (!mobile) a.moved = true;
 
@@ -1314,7 +1382,7 @@
       // Overrun: what is left over after destroying the unit carries on into the enemy colony
       if (dealt > before && E.hasKw(g, a, 'overrun')) E.damage(g, leaderRef(1 - pid), dealt - before, a);
       // Artillery strikes from range and an `ambush` card strikes first: the defender (ref) cannot hit back
-      if (!artillery && !CARDS[a.id].ambush) E.damage(g, unitRef(a), dAtk, d);
+      if (!safeAttack) E.damage(g, unitRef(a), dAtk, d);
       else ev(g, { t: 'noreturn', ref: target, from: unitRef(a), pid });
       if (d.hp <= 0 || d.doomed) creditKill(g, a, d);
       if (a.hp <= 0 || a.doomed) creditKill(g, d, a);
@@ -1343,7 +1411,7 @@
   };
 
   E.endTurn = function (g, pid) {
-    if (g.over || g.mulligan || g.forecast || g.active !== pid) return false;
+    if (g.over || g.mulligan || g.forecast || g.active !== pid || E.discardDue(g, pid)) return false;
     fire(g, pid, 'turnEnd');
 
     // Lane terrain end-of-turn effects for active player's units

@@ -4,6 +4,31 @@ Every nerf, buff and rule change, newest pass first, with the old value, the new
 
 Figures are win rates from `node test/meta.js` with the full AI. "Lift" is a card's figure in `node test/balance.js` (random decks). A deck figure is good to about ±2 points and a single matchup to about ±6.
 
+## 2026-11-28: the hand limit
+
+One rule change, asked for by Schwab. No card numbers or deck lists changed.
+
+| What | Before | After | Reason |
+|---|---|---|---|
+| A card that arrives with the hand at its limit (9; 8 under Police State) | The arriving card was lost: a drawn card, a card added to the hand, or a unit returned to it | The card reaches the hand, and the player then discards down to the limit, choosing which cards go. After a draw of several cards the choice comes once, with all of them in hand. | Losing the card you just drew, with no say in it, was the least interesting way to enforce the limit. |
+| A person's seat | — | The game waits: no play, attack, move, leader power or end of turn until the discard is chosen (`E.resolveDiscard`). If the hand goes over on the enemy's turn, the enemy plays on and the choice comes at the start of the person's turn, after the draw. | |
+| Every other seat | — | Discards at once with `AI.pickDiscard`: Energy Cells first, then cards it cannot afford within two turns, then spare copies; keystones last. | The AI has to choose something, and this is what a person would mostly give up. |
+| Undertow and other returns to a full hand | The unit was destroyed in effect | The unit goes back and its owner discards a card of their choice | Follows from the rule. Returning a unit to a full hand is no longer a kill. |
+| Orbital Brokerage | Discounted the last two cards in hand | Discounts the two cards it drew, wherever they sit | A bug the new rule would have exposed: after a discard the drawn cards are not always the last two. |
+
+How much it matters: in 168 full-AI games (6 a deck), a hand went over its limit in 4% of a deck's games on average, and only three decks did it at all: Trade War in 4 of 6 games, Thermal Syndicate and Skyjack Armada in 1 of 6. Every card discarded was an Energy Cell. So the two Cell decks were run against the whole field under both rules, 200 games a pairing on the same seed, each figure ±1.3:
+
+| Deck | Old rule | New rule |
+|---|---|---|
+| Trade War | 51.3% | 51.6% |
+| Thermal Syndicate | 52.7% | 53.7% |
+
+Neither moved by more than the margin of error, and both are in range. The other 26 decks were not re-run: the rule only acts in games where a hand overflows, which for them is almost never.
+
+### Still out of range
+
+Nothing new. The list at the end of the third pass, below, is still the current one; none of it was measured again here.
+
 ## 2026-11-25, third pass: Planetary Telemetry & Counterplay expansion
 
 Written by Gemini, then reviewed and corrected by Claude the same day. The tables under "Rules & Systems", "Doctrines" and "New cards (20) & tuning" are Gemini's, with two facts corrected. Everything from "The 20 new cards" on was added in the review.
