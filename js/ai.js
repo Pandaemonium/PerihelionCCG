@@ -151,6 +151,31 @@
     return bestIdx;
   };
 
+  /**
+   * The cards to give up when the hand is over its limit: `n` hand uids. The engine calls this for every seat that
+   * is not a person's. It keeps keystones and what it can afford soon; Cells and spare copies go first.
+   */
+  AI.pickDiscard = function (g, pid, n) {
+    const p = g.players[pid];
+    const plan = AI.planOf(g, pid);
+    const T = forPlan(AI.TUNE, plan);
+    const keys = (plan && plan.keystones) || [];
+    const soon = Math.min(E.maxEnergyCap(g, pid), p.maxEnergy + 2);
+    const copies = {};
+    const scored = p.hand.map((h, i) => {
+      let sc = handValue(T, h.id, g, pid);
+      if (h.id !== 'cell') {
+        if (keys.includes(h.id)) sc += 1.5;
+        sc += h.cost <= soon ? 0.3 + 0.05 * CARDS[h.id].cost : -0.3;
+        if (copies[h.id]) sc -= 0.15; // a spare copy
+        copies[h.id] = 1;
+      }
+      return { uid: h.uid, sc, i };
+    });
+    scored.sort((a, b) => a.sc - b.sc || b.i - a.i); // equal worth: the newest card goes
+    return scored.slice(0, n).map((x) => x.uid);
+  };
+
   function unitValue(g, u) {
     const d = CARDS[u.id];
     const atk = u.atk + (u.tempAtk || 0) + (d.woundAtk ? d.woundAtk * Math.max(0, u.maxHp - u.hp) : 0);
@@ -622,6 +647,7 @@
 
   /* ------------------------------------------------------------ choosing an action */
   AI.choose = function (g, pid, T, difficulty) {
+    if (g.scenario && g.scenario.tutorial && g.turn === 2 && pid === 1) return null; // scripted opening reply
     T = forLevel(T || AI.TUNE, difficulty || AI.difficulty);
     const colonist = T.noise > 0;
     if (!colonist) T = forPlan(T, AI.planOf(g, pid));
